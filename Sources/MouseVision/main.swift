@@ -34,7 +34,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let rect = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x:0,y:0,width:960,height:600)
         window = NSWindow(contentRect: NSWindow.contentRect(forFrameRect: rect, styleMask: style),
                           styleMask: style, backing: .buffered, defer: false)
-        window.title = "Mouse Vision"
+        window.title = "Mouse Vision  ·  0.2"
         window.contentMinSize = NSSize(width:800,height:500)
         window.backgroundColor = .white
         window.isReleasedWhenClosed = false
@@ -160,7 +160,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch session.phase {
         case .start: view.actions([("Начать",retry)])
         case .paused:
-            view.hint = "Камера выключена. При продолжении проверьте посадку."
+            view.hint = "Камера выключена. После продолжения снова посмотрите на мишень."
             view.actions([("Продолжить",{ [unowned self] in self.begin(resume:true) }),("Завершить",cancel)])
         case .failure:
             stop()
@@ -199,12 +199,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func key(_ code: UInt16) {
         switch code {
+        case 36, 76:
+            if session.phase == .start { begin() }
+            else { session.confirm(at:clockTime()); update() }
+        case 9 where session.phase.timed: view.showPreview.toggle()
+        case 1 where session.phase == .correct: session.skipCorrection(); update()
         case 53: reset()
         case 49: session.phase == .paused ? begin(resume:true) : pause()
         case 15 where session.phase != .start: begin()
         case 8 where session.phase == .canvas: session.correct(); update()
         case 2 where session.phase == .canvas: view.diagnostic.toggle()
-        case 36 where session.phase == .start: begin()
         default: break
         }
     }

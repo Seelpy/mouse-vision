@@ -18,7 +18,7 @@ package final class Session {
     package let size: Point
     package private(set) var phase: Phase = .start
     package private(set) var targets = [Point]()
-    package private(set) var index = 0, attempt = 0, retries = 0
+    package private(set) var index = 0, attempt = 0
     package private(set) var start: Double?
     package private(set) var model: Model?
     package private(set) var report: Report?
@@ -30,13 +30,17 @@ package final class Session {
     package var fitRequest: (([Mode:[Fixation]]) -> Void)?
     package var target: Point? { phase.timed ? targets[index] : nil }
     private var posture: Posture?
-    private var neutral: [Observation] = []
+    package private(set) var progress = 0.0
+    package private(set) var ready = false
+    package private(set) var estimate = ""
+    package private(set) var measuring: Double?
+    private var pending = Window()
+    private var preview: Preview?
+    private var suspended: Phase?
     private var sets: [Mode:[Fixation]] = [.geometry: [], .image: []]
-    private var samples: [Mode:[(Double,[Double])]] = [:]
     private var groups = [[(Double,Point)]]()
     private var sampler = Sampler()
     private var missingSince: Double?
-    private var repeatCheck = false
 
     package init(size: Point) { self.size = size }
 
@@ -48,19 +52,24 @@ package final class Session {
     private func resetTarget() {
         start = nil
         sampler = Sampler()
-        samples.removeAll()
-        neutral.removeAll()
+        clearPending()
+        measuring = nil
+        issue = ""
+        clearPrediction()
+    }
+
+    private func clearPending() {
+        pending = Window()
+        ready = false
+        progress = 0
     }
 
     private func move(_ step: Phase, _ positions: [Point] = []) {
         phase = step
         targets = positions
         index = 0
-        retries = 0
         resetTarget()
-        clearPrediction()
         missingSince = nil
-        issue = ""
     }
 
     package func show(at time: Double) {
@@ -69,12 +78,18 @@ package final class Session {
 
     package func loading() {
         frameTime = nil
-        move(.loading)
+        phase = .loading
+        resetTarget()
+        missingSince = nil
     }
 
     package func pause() {
-        if phase == .validate { repeatCheck = true }
-        move(.paused)
+        if phase != .loading {
+            suspended = [.train,.correct,.validate].contains(phase) ? phase : nil
+        }
+        phase = .paused
+        resetTarget()
+        posture?.reset()
     }
 
     package func fail(_ reason: String) {
@@ -100,7 +115,6 @@ package final class Session {
     package func validate() {
         guard model != nil else { return }
         attempt += 1
-        repeatCheck = false
         report = Report(size: size, radius: radius)
         move(.validate, Config.grid(test: true))
     }
@@ -112,6 +126,11 @@ package final class Session {
     private func reject(_ reason: Issue, now: Double) {
         clearPrediction()
         posture?.reset()
+        clearPending()
+        if phase == .validate && measuring != nil && reason != .blink {
+            measuring = nil
+            sampler = Sampler()
+        }
         issue = reason.rawValue
         lastIssue = issue
         if phase == .canvas && (reason == .absent || reason == .stale || reason == .multiple) {
@@ -120,8 +139,8 @@ package final class Session {
     }
 
     private func sample(_ now: Double) {
-        if phase == .validate, let start {
-            sampler.tick(start: start, now: now, prediction: prediction)
+        if phase == .validate, let measuring {
+            sampler.tick(start: measuring-Config.settle, now: now, prediction: prediction)
         }
     }
 
@@ -131,7 +150,14 @@ package final class Session {
         if let frameTime, time-frameTime > Config.maxAge { reject(.stale, now: now) }
         frameTime = time
         guard now-time <= Config.maxAge else { return reject(.stale, now: now) }
-        if phase == .loading { prepare(); return }
+        if phase == .loading {
+            if let step = suspended {
+                suspended = nil
+                phase = step
+                resetTarget()
+            } else { prepare() }
+            return
+        }
         guard phase.timed || phase == .canvas else { return }
         if phase.timed && time < (start ?? .infinity) { return }
         let frame: Observation
@@ -140,23 +166,16 @@ package final class Session {
         case .success(let observation): frame = observation
         }
         let elapsed = time - (start ?? time)
+        issue = ""
         if phase == .prepare {
-            issue = ""
-            neutral.append(frame)
-            if elapsed >= Config.neutralTime, let fresh = Posture(neutral) {
-                if model != nil {
-                    // Preserve the original pose envelope used by the fitted model.
-                    guard var original = posture, original.check(frame) == nil else {
-                        issue = Issue.pose.rawValue
-                        return
-                    }
-                    correct()
-                } else {
-                    posture = fresh
-                    sets = [.geometry: [], .image: []]
-                    move(.train, Config.grid(test: false))
-                }
+            guard frame.openings.min() >= Config.minOpening else { return reject(.blink, now: now) }
+            if model != nil, let reason = posture?.check(frame) { return reject(reason,now:now) }
+            pending.add(frame,time:time,duration:Config.neutralTime)
+            if preview == nil && pending.frames.count >= 6 {
+                preview = Preview(pending.frames.map { $0.1 })
             }
+            showPrediction(frame, time:time)
+            updateProgress(duration:Config.neutralTime, count:Config.minimumFrames)
             return
         }
         if let reason = posture?.check(frame) { return reject(reason, now: now) }
@@ -165,52 +184,115 @@ package final class Session {
             return
         }
         missingSince = nil
-        issue = ""
         if phase == .train {
-            guard elapsed >= Config.settle, posture?.stable == true else { return }
-            for mode in Array(sets.keys) {
-                guard let row = frame.features[mode] else { continue }
-                if let last = samples[mode]?.last, time-last.0 > 0.2 { samples[mode] = [] }
-                samples[mode,default: []].append((time,row))
-            }
-            if elapsed >= Config.settle+Config.collect { finishTrainingTarget(final: false) }
+            showPrediction(frame,time:time)
+        } else {
+            guard let raw = model?.raw(frame) else { return reject(.pupil, now:now) }
+            estimate = phase == .correct ? "До поправки" : "Оценка взгляда"
+            filter(phase == .correct ? raw : raw+delta, time:time)
+        }
+        guard phase != .canvas, elapsed >= Config.settle, posture?.stable == true else { return }
+        if phase == .validate {
+            ready = prediction != nil && measuring == nil
+            if measuring == nil { progress = ready ? 1 : 0 }
             return
         }
-        guard let raw = model?.raw(frame) else { return reject(.pupil, now: now) }
-        if phase == .correct {
-            if elapsed >= Config.settle && elapsed < Config.settle+Config.collect && posture?.stable == true {
-                groups[index].append((time,raw))
+        pending.add(frame,time:time,duration:Config.collect)
+        updateProgress(duration:Config.collect, count:10)
+        if ready && phase == .correct {
+            let raw = correctionPoints().map { $0.1 }
+            guard !raw.isEmpty else { return reject(.pupil,now:now) }
+            let m = center(raw)
+            if quantile(raw.map { distance($0,m) },0.9) > 0.04*length(size) {
+                ready = false
+                issue = "Большой разброс. Удерживайте взгляд на синей точке"
+            } else if index == 0 && distance(m,size/2) > 0.08*length(size) {
+                ready = false
+                issue = "Сдвиг слишком большой. Вернитесь в исходную позу или нажмите S"
             }
-        } else if let p = tracker.update(raw+delta, time: time, diagonal: length(size)),
-                  posture?.stable == true {
-            prediction = (time,p)
         }
     }
 
-    private func finishTrainingTarget(final: Bool) {
-        var retained: [Mode:[Fixation]] = [:]
-        for (mode, previous) in sets {
-            if let fixation = Fixation(targets[index], samples: samples[mode] ?? []) {
-                retained[mode] = previous + [fixation]
-            }
-        }
-        if retained.isEmpty {
-            if !final { return }
-            if retries >= 2 { return fail(lastIssue.isEmpty ? "Не хватает устойчивых кадров. Посмотрите точно в центр мишени." : lastIssue) }
-            retries += 1
-            resetTarget()
-            return
-        }
-        sets = retained
-        if index+1 == targets.count {
-            move(.fit)
-            fitRequest?(sets)
-            sets.removeAll()
+    private func updateProgress(duration: Double, count: Int) {
+        progress = pending.progress(duration:duration,count:count)
+        ready = progress >= 1 && pending.stable
+        if progress >= 1 && !ready { issue = "Взгляд движется. Задержите его на синей точке" }
+    }
+
+    private func showPrediction(_ frame: Observation, time: Double) {
+        if let p = model?.raw(frame) {
+            estimate = "Оценка взгляда"
+            filter(p+delta,time:time)
+        } else if let (uv, label) = preview?.predict(frame) {
+            estimate = label
+            filter(uv*size,time:time)
         } else {
-            index += 1
-            retries = 0
-            resetTarget()
+            clearPrediction()
+            estimate = "Собираем данные"
         }
+    }
+
+    private func filter(_ raw: Point, time: Double) {
+        if let p = tracker.update(raw,time:time,diagonal:length(size)) {
+            prediction = (time,p)
+        } else { prediction = nil }
+    }
+
+    private func correctionPoints() -> [(Double,Point)] {
+        pending.frames.compactMap { time, frame in model?.raw(frame).map { (time,$0) } }
+    }
+
+    // Only the explicit key event commits a label. A key pressed too early is
+    // never queued, and a held key cannot commit the following target.
+    package func confirm(at now: Double) {
+        guard phase.timed, start != nil, measuring == nil, ready,
+              let frameTime, now-frameTime <= Config.maxAge else { return }
+        switch phase {
+        case .prepare:
+            let neutral = pending.frames.map { $0.1 }
+            if model != nil { correct(); return }
+            guard let fresh = Posture(neutral) else { return }
+            posture = fresh
+            preview = Preview(neutral)
+            sets = [.geometry: [], .image: []]
+            move(.train, Config.grid(test:false))
+        case .train:
+            var retained: [Mode:[Fixation]] = [:]
+            for (mode, previous) in sets {
+                if let fixation = pending.fixation(targets[index],mode:mode) {
+                    retained[mode] = previous + [fixation]
+                }
+            }
+            guard !retained.isEmpty else {
+                clearPending()
+                issue = "Недостаточно кадров. Удерживайте взгляд на цели"
+                return
+            }
+            sets = retained
+            if index+1 == targets.count {
+                move(.fit)
+                fitRequest?(sets)
+                sets.removeAll()
+            } else {
+                preview?.train(sets)
+                index += 1
+                resetTarget()
+            }
+        case .correct:
+            groups[index] = correctionPoints()
+            finishCorrection()
+        case .validate:
+            measuring = now
+            ready = false
+            progress = 0
+            sampler = Sampler()
+        default: break
+        }
+    }
+
+    package func skipCorrection() {
+        guard phase == .correct else { return }
+        apply(.zero)
     }
 
     private func finishCorrection() {
@@ -220,17 +302,23 @@ package final class Session {
             resetTarget()
             return
         }
-        guard let offset = correction(groups, size: size), let model else {
-            if retries == 1 { return fail("Не удалось уточнить центр. Проверьте освещение и повторите калибровку.") }
-            correct()
-            retries = 1
+        guard let offset = correction(groups, size:size) else {
+            groups = [[]]
+            index = 0
+            resetTarget()
+            issue = "Слишком большой сдвиг. Повторите или нажмите S"
             return
         }
+        apply(offset)
+    }
+
+    private func apply(_ offset: Point) {
+        guard let model else { return }
         let changed = delta != offset
         delta = offset
         radius = model.radius(delta)
         groups.removeAll()
-        if changed || report == nil || repeatCheck { validate() }
+        if changed || report == nil { validate() }
         else { canvas() }
     }
 
@@ -240,20 +328,17 @@ package final class Session {
         if let frameTime, now-frameTime > Config.maxAge, phase == .canvas || phase.timed {
             reject(.stale, now: now)
         }
-        guard let start else { return }
-        let elapsed = now-start
-        switch phase {
-        case .prepare where elapsed >= Config.neutralLimit:
-            fail(issue.isEmpty ? "Посмотрите прямо, держите глаза открытыми и добавьте света." : issue)
-        case .train where elapsed >= Config.settle+1.6:
-            finishTrainingTarget(final: true)
-        case .correct where elapsed >= Config.settle+Config.collect:
-            finishCorrection()
-        case .validate where elapsed >= Config.settle+Config.collect:
+        if phase == .validate, let measuring {
+            progress = min(1,(now-measuring)/Config.collect)
+            guard now-measuring >= Config.collect else { return }
+            if sampler.points.count < 10 || prediction == nil {
+                resetTarget()
+                issue = "Сигнал прервался. Повторите эту точку"
+                return
+            }
             report?.record(target: targets[index], points: sampler.points)
             if index+1 == targets.count { move(.result) }
             else { index += 1; resetTarget() }
-        default: break
         }
     }
 }

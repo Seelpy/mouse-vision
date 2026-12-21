@@ -33,6 +33,7 @@ final class Canvas: NSView {
         else if !event.isARepeat { key(event.keyCode) }
     }
     var session = Session(size: .zero)
+    var showPreview = true
     var diagnostic = false, hint = "", performance = ""
     var painted: (Double,Double) -> Void = { _,_ in }
     private var buttons = [ActionButton]()
@@ -105,8 +106,8 @@ final class Canvas: NSView {
             emblem(y: mid-139)
             text("Mouse Vision", mid-78, 40, ink, .bold)
             text("Узнайте, куда направлен ваш взгляд", mid-21, 21, ink, .medium)
-            text("Сядьте в 50–70 см от экрана лицом к свету. Следите за точкой, не двигая головой.", mid+19, 16, slate)
-            text("Калибровка и проверка займут около 35 секунд. Нажимать на точки не нужно.", mid+44, 16, slate)
+            text("Смотрите на синюю точку. Оранжевое кольцо показывает оценку взгляда.", mid+19, 16, slate)
+            text("Когда кольцо вокруг цели станет зелёным, нажмите Enter. Повторите для каждой точки.", mid+44, 16, slate)
             text("Камера нужна для отслеживания глаз. Видео остаётся на Mac.", mid+161, 13, slate)
         case .prepare,.train,.correct,.validate:
             drawTarget(now)
@@ -126,28 +127,48 @@ final class Canvas: NSView {
     private func drawTarget(_ now: Double) {
         guard let target = session.target else { return }
         let p = target*session.size
-        let elapsed = now - (session.start ?? now)
-        let total = session.phase == .prepare ? Config.neutralTime : Config.settle+Config.collect
-        let progress = min(1, max(0,elapsed/total))
-        let labels: [Phase:String] = [.prepare:"Смотрите в центр круга", .train:"Калибровка",
-                                       .correct:"Уточнение центра", .validate:"Проверка точности"]
-        let side = p.y < bounds.midY ? bounds.height-67 : 27.0
+        let labels: [Phase:String] = [.prepare:"Настройка посадки", .train:"Калибровка",
+                                       .correct:"Поправка по центру", .validate:"Проверка точности"]
+        let side = p.y < bounds.midY ? bounds.height-99 : 20.0
         let counter = session.targets.count == 1 ? "" : "    ·    \(session.index+1) из \(session.targets.count)"
-        let retry = session.retries == 0 ? "" : "    ·    повтор"
-        text((labels[session.phase] ?? "") + counter + retry, side, 15, slate, .semibold)
-        if !session.issue.isEmpty && elapsed > 0.28 {
-            text(session.issue, side+22, 14, .systemOrange, .medium)
-        } else if session.phase == .correct && session.index == 0 {
-            text("Смотрите в центр круга", side+22, 14, slate)
+        let amber = NSColor(srgbRed:0.94, green:0.37, blue:0.035, alpha:1)
+        let green = NSColor(srgbRed:0.03, green:0.52, blue:0.33, alpha:1)
+        let tracking = session.prediction.flatMap { now-$0.0 <= Config.maxAge ? $0.1 : nil }
+        let outside = tracking.map { $0.min() < 0 || (session.size-$0).min() <= 0 } ?? false
+
+        let badge = NSRect(x:bounds.midX-346, y:side-7, width:692, height:90)
+        pale.setFill()
+        NSBezierPath(roundedRect:badge,xRadius:16,yRadius:16).fill()
+        text((labels[session.phase] ?? "") + counter,side+1,14,slate,.semibold)
+        var prompt = "Смотрите на синюю точку, пока кольцо не станет зелёным"
+        let measuring = session.measuring != nil
+        if session.ready {
+            prompt = session.phase == .validate ? "Нажмите Enter и ещё немного удерживайте взгляд" :
+                "Нажмите Enter, если смотрите на синюю точку"
         }
-        dot(p, 13, pale, blue.withAlphaComponent(0.24))
-        let path = NSBezierPath()
-        path.appendArc(withCenter: CGPoint(x:p.x,y:p.y), radius: 13, startAngle: -90,
-                       endAngle: -90+360*progress, clockwise: false)
-        path.lineWidth = 2.3
-        blue.setStroke()
-        path.stroke()
-        dot(p, 3, ink)
+        if measuring { prompt = "Измеряем точность. Удерживайте взгляд" }
+        if !session.issue.isEmpty { prompt = session.issue }
+        text(prompt,side+25,16,session.ready ? green : ink,.semibold)
+        var caption = tracking == nil ? "Ждём сигнал" : session.estimate
+        if outside { caption += " за краем" }
+        let extra = session.phase == .correct ? "     S  Пропустить поправку" : ""
+        let legend = showPreview ? "Оранжевый круг — взгляд    ·    \(caption)     V  Скрыть" : "V  Показать оценку взгляда"
+        text(legend+extra,side+52,13,slate,.medium)
+
+        dot(p, 14, .white, blue.withAlphaComponent(0.32))
+        if session.progress > 0 {
+            let path = NSBezierPath()
+            path.appendArc(withCenter: CGPoint(x:p.x,y:p.y), radius: 14, startAngle: -90,
+                           endAngle: -90+360*session.progress, clockwise: false)
+            path.lineWidth = 3
+            (session.ready ? green : blue).setStroke()
+            path.stroke()
+        }
+        if showPreview, let gaze = tracking, !outside {
+            dot(gaze, 9, amber.withAlphaComponent(0.13), amber)
+            dot(gaze, 7.5, .clear, amber.withAlphaComponent(0.65))
+        }
+        dot(p, 3.5, blue)
         session.show(at: clockTime())
     }
 

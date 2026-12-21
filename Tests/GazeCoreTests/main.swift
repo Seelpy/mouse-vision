@@ -92,14 +92,55 @@ func feed(_ frame: Result<Observation, Issue>) {
     session.receive(frame,time:now,now:now+0.01)
     session.tick(now+0.01)
 }
+for _ in 0..<180 { feed(.success(normal)) }
+check(session.phase == .prepare && session.ready, "neutral does not auto-advance")
+session.confirm(at:now+0.01)
+let first = session.target!
+check(session.phase == .train && session.targets.prefix(4).allSatisfy {
+    abs($0.x-0.5) > 0.4 && abs($0.y-0.5) > 0.4
+}, "bootstrap uses four corners")
+for _ in 0..<210 { feed(.success(normal)) }
+check(session.index == 0 && session.ready, "steady off-target gaze never auto-advances")
+check(distance(session.prediction!.1,size/2) < 1 && distance(session.prediction!.1,first*size) > 0.2*d,
+      "live preview independent from current target")
+feed(.failure(.absent))
+session.confirm(at:now+0.01)
+check(session.index == 0 && !session.ready && session.prediction == nil && session.progress == 0,"signal loss clears pending confirmation")
+for _ in 0..<400 { feed(.failure(.absent)) }
+check(session.phase == .train && session.index == 0,"timeout no longer aborts calibration")
+for _ in 0..<45 { feed(.success(observation(first))) }
+check(session.ready && session.index == 0,"early confirmation is not queued")
+session.confirm(at:now+0.2)
+check(session.index == 0, "cannot confirm stale data")
+feed(.success(observation(first)))
+session.confirm(at:now+0.01)
+session.confirm(at:now+0.01)
+check(session.index == 1 && !session.ready,"double confirmation ignored")
+let second = session.target
+session.pause()
+session.loading()
+feed(.success(normal))
+check(session.phase == .train && session.index == 1 && session.target == second,"resume same target and keep confirmations")
+let movingA = observation(Point(0.06,0.06)), movingB = observation(Point(0.94,0.94))
+for i in 0..<42 { feed(.success(i%2 == 0 ? movingA : movingB)) }
+check(!session.ready && !session.issue.isEmpty,"unstable signal blocks confirmation")
+var previewSeen = false, correctionSeen = false, validationSeen = false
 var cache: [Point:Observation] = [:]
 for _ in 0..<1800 {
     if session.phase == .result || session.phase == .failure { break }
     let p = session.target ?? Point(0.5,0.5)
     if cache[p] == nil { cache[p] = observation(p) }
     feed(.success(cache[p]!))
+    if session.ready {
+        if session.phase == .train && session.index >= 4 && session.prediction != nil &&
+            session.estimate == "Предварительная модель" { previewSeen = true }
+        if session.phase == .correct && session.prediction != nil { correctionSeen = true }
+        if session.phase == .validate && session.prediction != nil { validationSeen = true }
+        session.confirm(at:now+0.01)
+    }
 }
 check(session.phase == .result && session.report?.passed == true, "full simulated calibration and validation: \(session.phase) \(session.message)")
+check(previewSeen && correctionSeen && validationSeen, "live marker across all target phases")
 session.canvas()
 for _ in 0..<5 { feed(.success(normal)) }
 check(session.prediction != nil,"canvas tracking")
@@ -114,5 +155,8 @@ check(session.frameTime == stamp,"ignore delayed callback")
 session.pause()
 session.loading()
 for _ in 0..<55 { feed(.success(normal)) }
+session.confirm(at:now+0.01)
 check(session.phase == .correct,"resume enters correction")
+session.skipCorrection()
+check(session.phase == .canvas || session.phase == .validate, "skip noisy correction")
 print("\(tests) checks passed")

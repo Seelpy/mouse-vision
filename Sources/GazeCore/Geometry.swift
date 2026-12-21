@@ -5,9 +5,9 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.1"
+    package static let version = "0.2"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
-    package static let neutralTime = 1.5, neutralLimit = 4.0, minimumFrames = 20
+    package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
     package static let blink = 0.55, reopen = 0.72, maxShift = 0.22
     package static let scale = 0.85...1.15, angles = [10.0, 8, 8]
@@ -18,6 +18,10 @@ package enum Config {
         var points = axis.flatMap { x in axis.map { Point(x, $0) } }
         if test { points[4] = Point(0.42, 0.57) }
         points.shuffle()
+        if !test {
+            let corners = points.filter { abs($0.x-0.5) > 0.4 && abs($0.y-0.5) > 0.4 }
+            points = corners + points.filter { !corners.contains($0) }
+        }
         for i in 1..<points.count {
             let previous = points[i-1]
             if let j = (i..<points.count).first(where: { distance(previous, points[$0]) >= 0.27 }) {
