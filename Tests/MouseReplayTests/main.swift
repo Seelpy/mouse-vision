@@ -75,6 +75,10 @@ var finished: Result<MouseFit,Error>?
 recording.finish { finished = $0 }
 tickUntil { finished != nil }
 let fit = try finished!.get()
+let latest = MouseRecording.latest(in:root)!
+precondition(latest.resolvingSymlinksInPath().path == recording.folder.resolvingSymlinksInPath().path, "\(latest.path) vs \(recording.folder.path)")
+let restoredFit = try MouseRecording.fit(folder:latest,vision:false)
+precondition(restoredFit.metrics.medianError == fit.metrics.medianError)
 precondition(recording.saved == 480 && fit.metrics.signal > 0.85)
 let file = recording.folder.appendingPathComponent("00000020.mvframe")
 let failed = try PropertyListDecoder().decode(RecordedFrame.self,from:Data(contentsOf:file))
@@ -82,6 +86,8 @@ precondition(failed.sample.issue == .eyes && CIImage(data:failed.jpeg!)!.extent.
 let args = ["MouseVision","--replay",recording.folder.path]
 let status = try MouseRecording.runReplay(args)
 precondition(status == 0)
+let goal = try MouseRecording.runReplay(args + ["--require-99"])
+precondition(goal == 3 && !fit.metrics.meetsGoal)
 let session = canvas?.session ?? Session(size:size)
 session.applyMouse(fit)
 for i in 1...8 {

@@ -32,6 +32,30 @@ final class Canvas: NSView {
         if event.modifierFlags.contains(.command) { super.keyDown(with: event) }
         else if !event.isARepeat { key(event.keyCode) }
     }
+    var icons: IconTrial? { didSet { session.testingIcons = icons != nil } }
+    private func drawIcons(_ now: Double) {
+        guard let trial = icons else { return }
+        if let target = trial.target {
+            let y = target.y < mid ? bounds.height-78 : 24.0
+            text("Иконка \(trial.attempts+1) из 100    ·    24 × 24 pt",y,15,blue,.semibold)
+            text("Посмотрите в центр квадрата и нажмите Enter.    Esc   Вернуться",y+26,15,slate)
+            blue.setFill()
+            NSRect(x:target.x-12,y:target.y-12,width:24,height:24).fill()
+            dot(target,2,.white)
+            icons?.paint(at:now)
+        } else {
+            text("ВЫБОР ИКОНКИ   /   24 × 24 PT",mid-112,14,blue,.bold)
+            text("\(trial.hits) попаданий из 100",mid-65,32,ink,.bold)
+            text(trial.passed ? "Цель 99% достигнута в этом сеансе" : "Цель 99% пока не достигнута",
+                 mid-10,18,ink,.medium)
+            text("Без сигнала   \(trial.missing)    ·    Промахи с сигналом   \(100-trial.hits-trial.missing)",mid+31,16,slate)
+            text("I   Повторить      Esc   Вернуться на полотно",mid+85,15,blue,.semibold)
+        }
+    }
+
+    var reviewFit: MouseFit?
+    var reviewFolder: URL?
+    var reviewVision = false
     var recording: MouseRecording?
     private func pointer(_ event: NSEvent, down: Bool) {
         guard session.phase == .mouse, let recording, recording.warning.isEmpty else { return }
@@ -157,9 +181,26 @@ final class Canvas: NSView {
             text("Узнайте, куда направлен ваш взгляд", mid-21, 21, ink, .medium)
             text("Ведите курсор правой кнопкой мыши и следите за ним глазами.", mid+19, 16, slate)
             text("Можно также пройти калибровку по неподвижным мишеням.", mid+44, 16, slate)
-            text("Камера включится после выбора режима. Кадры остаются на Mac.", mid+161, 13, slate)
+            text("Последнюю запись можно проверить без включения камеры.", mid+161, 13, slate)
             text("В режиме мыши вырезки лица и путь курсора сохраняются локально при зажатой правой кнопке.",
                  mid+185,13,slate)
+        case .replay:
+            text(reviewVision ? "Распознаём глаза на сохранённых кадрах…" : "Обучаем модель по последней записи…",
+                 mid-38,25,ink,.semibold)
+            text("Камера выключена     ·     Esc  Отменить",mid+18,15,slate)
+        case .review:
+            guard let fit = reviewFit else { return }
+            let stats = fit.metrics
+            text(reviewVision ? "VISION   /   ПОВТОРНАЯ ПРОВЕРКА" : "ПОСЛЕДНЯЯ ЗАПИСЬ   /   ПРОВЕРКА",
+                 mid-165,13,blue,.bold)
+            text("Калибровка готова",mid-132,32,ink,.bold)
+            pale.setFill()
+            NSBezierPath(roundedRect:NSRect(x:bounds.midX-336,y:mid-73,width:672,height:66),
+                         xRadius:14,yRadius:14).fill()
+            text(stats.summary,mid-52,18,ink,.semibold)
+            text(stats.icons,mid+11,16,ink,.semibold)
+            text("I на полотне   ·   Проверка на 100 неподвижных иконках",mid+165,14,blue,.semibold)
+            text("«Открыть полотно» включит камеру и применит модель без повторной записи.",mid+134,14,slate)
         case .mouse: drawMouse()
         case .mouseFit:
             text("Проверяем точность на последних 20% записи…",mid-20,25,ink,.semibold)
@@ -175,7 +216,7 @@ final class Canvas: NSView {
         case .result:
             drawReport()
         case .canvas:
-            drawGaze(now)
+            if icons != nil { drawIcons(now) } else { drawGaze(now) }
         default:
             emblem(y: mid-98)
             let titles: [Phase:String] = [.loading:"Подключаем камеру", .fit:"Подбираем модель",
@@ -314,7 +355,11 @@ final class Canvas: NSView {
                 "C  Поправка     R  Калибровка     D  Скрыть",
                 "Пробел  Пауза     Esc  Завершить сеанс"
             ]
-            if let metrics = session.mouseMetrics { lines.append(metrics.summary) }
+            if let metrics = session.mouseMetrics {
+                lines.append(metrics.summary)
+                lines.append(metrics.icons)
+            }
+            lines.append("I   Тест на 100 иконках 24 × 24 pt")
             lines.append("M  Калибровка мышью     F  Папка записей")
             ink.withAlphaComponent(0.94).setFill()
             NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:28+CGFloat(lines.count)*25),xRadius:16,yRadius:16).fill()

@@ -14,7 +14,7 @@ package struct Tracker {
         last = max(last,time-1.0/30)
     }
 
-    package mutating func update(_ point: Point, time: Double, diagonal d: Double) -> Point? {
+    package mutating func update(_ point: Point, time: Double, diagonal d: Double, moving: Bool = false) -> Point? {
         guard time.isFinite, time > last else { return nil }
         guard point.x.isFinite && point.y.isFinite else { self = Tracker(); return nil }
         let dt = time - last
@@ -24,7 +24,16 @@ package struct Tracker {
         if window.count < 3 { return nil }
         // A two-frame excursion cannot move the median of a full window.
         if window.count > 5 { window.removeFirst() }
-        let p = center(window)
+        // The five-frame median costs two frames of latency, especially
+        // visible on 15 Hz recordings. Follow ordinary pursuit immediately,
+        // but require corroboration for a large discontinuous jump.
+        var p = center(window)
+        if moving, let (_,q) = history.last {
+            let v = point-q
+            let previous = window[window.count-2]-q
+            let unconfirmed = length(v) > 0.13*d && dot(v,previous) < 0.4*length_squared(v)
+            p = unconfirmed ? q : point
+        }
         var result = p
         if let (_, q) = history.last {
             let offset = p-q
@@ -32,12 +41,13 @@ package struct Tracker {
             // Keep a small still region around the last published location.
             // Accelerate for consistent motion, without differentiating noisy pixels.
             let spread = median(window.map { distance($0,p) }) / d
-            let deadband = min(0.005, max(0.0015,0.15*spread))
+            let deadband = moving ? 0.005 : min(0.005, max(0.0015,0.15*spread))
             if separation <= deadband {
                 result = q
             } else {
                 let ramp = min(1,max(0,(separation-max(0.012,spread*1.35))/0.072))
-                let cutoff = 0.60 + 10*ramp*ramp
+                let pursuit = min(1,max(0,(separation-0.012)/0.07))
+                let cutoff = moving ? 1 + 10*pursuit*pursuit : 0.60 + 10*ramp*ramp
                 let alpha = 1 - exp(-2*Double.pi*cutoff*dt)
                 result = q + alpha*offset
             }

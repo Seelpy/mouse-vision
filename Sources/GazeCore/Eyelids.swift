@@ -47,10 +47,18 @@ struct Eyelids {
     private var previous: Point?
     var personalized: Bool { templates.contains { $0 != nil } }
 
-    init(_ frames: [Observation]) {
+    init(_ frames: [Observation], moving: Bool = false) {
         opening = Point(quantile(frames.map { $0.openings.x },0.75),
                         quantile(frames.map { $0.openings.y },0.75))
-        openRows = frames.compactMap { $0.features[.image] }
+        if moving {
+            // Looking down changes aperture. Use a conservative lower bound
+            // from the training sweep, not the widest neutral gaze alone.
+            for i in 0..<2 {
+                let low = quantile(frames.map { $0.openings[i] },0.08)
+                threshold[i] = min(Config.blink,max(0.40,0.80*low/opening[i]))
+            }
+            openRows = []
+        } else { openRows = frames.compactMap { $0.features[.image] } }
     }
 
     private func patch(_ row: [Double], _ i: Int) -> [Double] {

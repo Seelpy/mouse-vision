@@ -5,7 +5,7 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.5"
+    package static let version = "0.6"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
@@ -143,10 +143,11 @@ package struct Posture {
     let reference: Point, spacing: Double, angles: [Double?]
     var eyelids: Eyelids
     var ready = 0
+    private var ranges: [ClosedRange<Double>]?
 
-    package init?(_ frames: [Observation]) {
+    package init?(_ frames: [Observation], moving: Bool = false) {
         guard frames.count >= Config.minimumFrames else { return nil }
-        eyelids = Eyelids(frames)
+        eyelids = Eyelids(frames,moving:moving)
         reference = center(frames.map { $0.middle })
         spacing = median(frames.map { $0.spacing })
         guard eyelids.opening.min() >= Config.minOpening, spacing > 0 else { return nil }
@@ -154,18 +155,36 @@ package struct Posture {
             let values = frames.compactMap { $0.angles[index] }
             return Double(values.count) >= 0.9*Double(frames.count) ? median(values) : nil
         }
+        if moving {
+            // Individual axes can span several head widths. Ignore isolated
+            // extrema, then add a small margin around the observed range.
+            let margins = [0.25*spacing,0.25*spacing,0.15*spacing] + Config.angles
+            let rows = frames.map { $0.head }
+            ranges = margins.indices.map { j in
+                let v = rows.map { $0[j] }
+                return (quantile(v,0.01)-margins[j])...(quantile(v,0.99)+margins[j])
+            }
+        }
     }
 
     package mutating func reset() { ready = 0; eyelids.reset() }
 
     package mutating func check(_ frame: Observation, useTemplate: Bool = true) -> Issue? {
-        guard distance(frame.middle, reference) <= Config.maxShift*spacing,
-              Config.scale.contains(frame.spacing/spacing) else { reset(); return .pose }
-        for i in angles.indices {
-            if let angle = angles[i] {
-                guard let value = frame.angles[i], abs(value-angle) <= Config.angles[i] else {
-                    reset()
-                    return .angle
+        if let ranges {
+            let row = frame.head
+            for j in ranges.indices where !ranges[j].contains(row[j]) {
+                reset()
+                return j < 3 ? .pose : .angle
+            }
+        } else {
+            guard distance(frame.middle, reference) <= Config.maxShift*spacing,
+                  Config.scale.contains(frame.spacing/spacing) else { reset(); return .pose }
+            for i in angles.indices {
+                if let angle = angles[i] {
+                    guard let value = frame.angles[i], abs(value-angle) <= Config.angles[i] else {
+                        reset()
+                        return .angle
+                    }
                 }
             }
         }

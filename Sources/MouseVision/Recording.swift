@@ -50,6 +50,14 @@ final class MouseRecording {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("Mouse Vision/Recordings",isDirectory:true)
     }
+    static func latest(in directory: URL = root) -> URL? {
+        let manager = FileManager.default
+        let paths = (try? manager.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil,
+                                                      options:.skipsHiddenFiles)) ?? []
+        return paths.sorted { $0.lastPathComponent > $1.lastPathComponent }.first {
+            manager.fileExists(atPath:$0.appendingPathComponent("00000000.mvframe").path)
+        }
+    }
     let folder: URL
     let size: Point
     var path = CursorPath()
@@ -154,6 +162,7 @@ final class MouseRecording {
         var rows = [MouseSample](), size: Point?
         var images = 0
         for file in files {
+            try Task.checkCancellation()
             try autoreleasepool {
                 let record = try PropertyListDecoder().decode(RecordedFrame.self,from:Data(contentsOf:file))
                 if size == nil { size = record.canvas }
@@ -185,6 +194,10 @@ final class MouseRecording {
         let vision = args.contains("--vision")
         let result = try fit(folder:folder,vision:vision)
         print(result.metrics.summary,"·",result.mode.rawValue,"·",Int(result.lag*1000),"мс")
+        print("Прогнозов",result.metrics.predicted,"из",result.metrics.count)
+        print(result.metrics.icons)
+        if args.contains("--require-99") { return result.metrics.meetsGoal ? 0 : 3 }
+        if args.contains("--evaluate") { return 0 }
         let file = baseline(folder,vision:vision)
         if args.contains("--baseline") {
             guard !FileManager.default.fileExists(atPath:file.path) else {

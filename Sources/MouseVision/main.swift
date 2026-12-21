@@ -53,6 +53,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func stop() {
+        view.icons = nil
         view.recording?.path.end()
         generation += 1
         training?.cancel()
@@ -65,6 +66,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stop()
         format = nil
         openSettings = false
+        view.reviewFolder = nil
+        view.reviewFit = nil
         view.diagnostic = false
         view.recording = nil
         view.session = Session(size: size)
@@ -84,6 +87,47 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.update()
             }
         }
+    }
+
+    private func reviewLatest(vision: Bool) {
+        guard session.phase == .start || session.phase == .review else { return }
+        let folder = view.reviewFolder ?? MouseRecording.latest()
+        guard let folder else {
+            session.fail("Нет локальных записей. Сначала пройдите калибровку мышью.")
+            update()
+            return
+        }
+        view.reviewFolder = folder
+        view.reviewVision = vision
+        view.reviewFit = nil
+        session.replaying()
+        update()
+        let token = generation
+        training = Task.detached(priority:.userInitiated) { [weak self] in
+            let result = Result { try MouseRecording.fit(folder:folder,vision:vision) }
+            guard !Task.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == token, self.session.phase == .replay else { return }
+                switch result {
+                case .success(let fit):
+                    self.view.reviewFit = fit
+                    self.session.review()
+                case .failure(let error):
+                    self.session.fail(error.localizedDescription)
+                }
+                self.update()
+            }
+        }
+    }
+
+    private func useRecording() {
+        guard session.phase == .review, let fit = view.reviewFit else { return }
+        guard size == fit.canvas else {
+            session.fail("Для этой записи нужен исходный размер окна. Разверните окно и повторите.")
+            update()
+            return
+        }
+        begin(resume:true)
     }
 
     private func startMouse() {
@@ -164,7 +208,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.view.recording?.capture(frame)
                 } else {
                     self.session.receive(frame.value,time:frame.time,now:clockTime())
-                    if self.view.recording != nil && self.session.phase == .prepare { self.session.startMouse() }
+                    if self.session.phase == .prepare, let fit = self.view.reviewFit {
+                        self.session.applyMouse(fit)
+                        self.view.reviewFit = nil
+                        self.view.diagnostic = true
+                    } else if self.view.recording != nil && self.session.phase == .prepare {
+                        self.session.startMouse()
+                    }
                 }
             }
             self.update()
@@ -198,13 +248,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func update() {
         guard session.phase != displayed else { return }
         displayed = session.phase
+        window.title = "Mouse Vision  ·  \(Config.version)"
         requested = 0
         let retryMouse = session.phase == .failure && view.recording != nil
         let retry = { [unowned self] in self.begin(mouse:retryMouse) }
         let cancel = { [unowned self] in self.reset() }
         switch session.phase {
         case .start: view.actions([("Калибровка мышью  ·  M",{ [unowned self] in self.startMouse() }),
-                                  ("По мишеням  ·  Enter",retry)])
+                                  ("По мишеням  ·  Enter",retry),
+                                  ("Последняя запись  ·  L",{ [unowned self] in self.reviewLatest(vision:false) })])
+        case .replay:
+            view.actions([])
+            window.title += view.reviewVision ? "  ·  Обработка в Vision" : "  ·  Загрузка записи"
+        case .review:
+            if let fit = view.reviewFit { window.title += "  ·  " + fit.metrics.summary + "   ·   " + fit.metrics.icons }
+            view.actions([("Открыть полотно",{ [unowned self] in self.useRecording() }),
+                          (view.reviewVision ? "По признакам" : "Проверить Vision",{ [unowned self] in
+                              self.reviewLatest(vision:!self.view.reviewVision)
+                          }),("На главную",cancel)])
         case .mouse,.mouseFit: view.actions([])
         case .paused:
             view.hint = "Камера выключена. После продолжения снова посмотрите на мишень."
@@ -246,11 +307,26 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func key(_ code: UInt16) {
+        if session.phase == .canvas {
+            if code == 34 && (view.icons == nil || view.icons?.target == nil) {
+                view.icons = IconTrial(size:size)
+                view.needsDisplay = true
+                return
+            }
+            if view.icons != nil && code != 49 {
+                if code == 53 { view.icons = nil }
+                else if code == 36 || code == 76 { view.icons?.confirm(session.prediction,now:clockTime()) }
+                view.needsDisplay = true
+                return
+            }
+        }
         switch code {
         case 36, 76:
             if session.phase == .start { begin() }
+            else if session.phase == .review { useRecording() }
             else if session.phase == .mouse { finishMouse() }
             else { session.confirm(at:clockTime()); update() }
+        case 37 where session.phase == .start: reviewLatest(vision:false)
         case 46: startMouse()
         case 3 where session.phase == .canvas || session.phase == .mouse || session.phase == .start:
             if FileManager.default.fileExists(atPath:MouseRecording.root.path) {
@@ -262,7 +338,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case 1 where session.phase == .eyelids: session.beginTraining(); update()
         case 1 where session.phase == .correct: session.skipCorrection(); update()
         case 53: reset()
-        case 49: session.phase == .paused ? begin(resume:true) : pause()
+        case 49 where session.phase.active || session.phase == .paused: session.phase == .paused ? begin(resume:true) : pause()
         case 15 where session.phase != .start: begin()
         case 8 where session.phase == .canvas: session.correct(); update()
         case 2 where session.phase == .canvas: view.diagnostic.toggle()

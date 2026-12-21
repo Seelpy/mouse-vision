@@ -2,10 +2,10 @@ import Foundation
 import simd
 
 package enum Phase {
-    case start, loading, mouse, mouseFit, prepare, eyelids, train, fit, correct, validate, result, canvas, paused, failure
+    case start, loading, replay, review, mouse, mouseFit, prepare, eyelids, train, fit, correct, validate, result, canvas, paused, failure
     package var active: Bool {
         switch self {
-        case .start, .paused, .failure: return false
+        case .start, .paused, .failure, .review, .replay: return false
         default: return true
         }
     }
@@ -71,6 +71,7 @@ package final class Session {
     private var sets: [Mode:[Fixation]] = Dictionary(uniqueKeysWithValues:Mode.allCases.map { ($0,[Fixation]()) })
     private var groups = [[(Double,Point)]]()
     private var sampler = Sampler()
+    package var testingIcons = false
     private var missingSince: Double?
 
     package init(size: Point) { self.size = size }
@@ -134,6 +135,8 @@ package final class Session {
     }
 
     package private(set) var mouseMetrics: MouseMetrics?
+    package func replaying() { move(.replay) }
+    package func review() { move(.review) }
     package func startMouse() { move(.mouse) }
     package func fittingMouse() { move(.mouseFit) }
 
@@ -267,7 +270,7 @@ package final class Session {
             return
         }
         if let reason = posture?.check(frame,useTemplate:useTemplate) { return reject(reason, now: now) }
-        if let missingSince, now-missingSince > 2, mouseMetrics == nil {
+        if let missingSince, now-missingSince > 2, mouseMetrics == nil, !testingIcons {
             correct()
             return
         }
@@ -311,7 +314,7 @@ package final class Session {
     }
 
     private func filter(_ raw: Point, time: Double) {
-        if let p = tracker.update(raw,time:time,diagonal:length(size)) {
+        if let p = tracker.update(raw,time:time,diagonal:length(size),moving:model?.moving == true) {
             prediction = (time,p)
         } else { prediction = nil }
     }

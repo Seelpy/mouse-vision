@@ -456,4 +456,59 @@ check(runA.phase == .canvas,"mouse model resumes without targets")
 check(MouseCalibration.fit(Array(replayed.prefix(150)),size:size) == nil,"reject short recording")
 let parkedRows = replayed.map { MouseSample(time:$0.time,stroke:1,cursor:Point(0.5,0.5),value:$0.value) }
 check(MouseCalibration.fit(parkedRows,size:size) == nil,"no training from stationary pointer")
+// Multiple head positions, a posture-dependent pupil bias, and a few
+// intentional mislabels. The old fixed-pose gate rejects both extremes.
+var sweeping = [MouseSample]()
+for (i,r) in replayed.enumerated() {
+    let sign = (i/45)%2 == 0 ? 1.0 : -1.0
+    let look = r.cursor+Point(0.18*sign,0)
+    let o = observation(look,shift:sign*100)
+    let label = i%113 == 0 && i < 700 ? 1-r.cursor : r.cursor
+    sweeping.append(MouseSample(time:r.time,stroke:1,cursor:label,value:.success(o)))
+}
+let sweepFit = MouseCalibration.fit(sweeping,size:size)!
+check(sweepFit.metrics.signal > 0.94 && sweepFit.metrics.medianError < 0.055,
+      "multiple head positions and isolated mislabeled frames")
+let restored = Session(size:size)
+restored.replaying()
+check(!restored.phase.active,"replay requires no camera")
+restored.review()
+restored.applyMouse(sweepFit)
+for sign in [-1.0,1.0] {
+    let o = observation(Point(0.5+0.18*sign,0.5),shift:sign*100)
+    check(distance(restored.model!.raw(o)!,size/2) < d*0.035,"learned pupil compensation for head translation")
+}
+restored.receive(.success(observation(.zero,shift:400)),time:1,now:1)
+check(restored.issue == Issue.pose.rawValue,"reject unseen extreme pose")
+for i in 1...10 { restored.receive(.success(tightlyShut),time:1+Double(i)/15,now:1+Double(i)/15) }
+check(restored.prediction == nil && restored.blinkCount == 1,"moving calibration still blocks sustained closure")
+var pursuit = Tracker()
+for i in 0..<12 {
+    let p = pursuit.update(i == 8 ? b : a,time:Double(i)/15,diagonal:d,moving:true)
+    if i == 8 { check(p == a,"mouse tracker rejects an isolated jump") }
+}
+check(IconTrial.hit(size/2+Point(12,-12),target:size/2,size:size) &&
+      !IconTrial.hit(size/2+Point(0,12.01),target:size/2,size:size),
+      "24 pt target is a square with 12 pt half-width")
+for missed in [1,2] {
+    var trial = IconTrial(size:size)
+    trial.confirm((0,size/2),now:0)
+    check(trial.attempts == 0,"no confirmation before paint")
+    for i in 0..<100 {
+        let start = Double(i)
+        trial.paint(at:start)
+        let target = trial.target!
+        trial.confirm((start+0.1,target),now:start+0.1)
+        if trial.attempts != i { fatalError("early confirmation") }
+        let sample: (Double,Point)? = i == 0 ? nil : (start+0.5,i < missed ? target+Point(13,0) : target)
+        trial.confirm(sample,now:start+0.51)
+        trial.confirm(sample,now:start+0.52)
+    }
+    check(trial.hits == 100-missed && trial.missing == 1 && trial.passed == (missed == 1)
+          && trial.attempts == 100 && trial.target == nil,"icon goal includes missing attempts, misses=\(missed)")
+}
+var staleTrial = IconTrial(size:size)
+staleTrial.paint(at:1)
+staleTrial.confirm((1.1,staleTrial.target!),now:1.6)
+check(staleTrial.missing == 1 && staleTrial.hits == 0,"ignore stale coordinates even at target")
 print("\(tests) checks passed")

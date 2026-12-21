@@ -67,12 +67,20 @@ package struct MouseProgress {
 
 package struct MouseMetrics: Codable {
     package let count: Int, predicted: Int, medianError: Double, p90: Double
+    // Optional for pre-0.6 baseline files. Missing predictions count as misses.
+    package let iconHits: Int?
+    package var meetsGoal: Bool { count > 0 && (iconHits ?? 0)*100 >= count*99 }
+    package var icons: String {
+        guard let hits = iconHits, count > 0 else { return "Нет замера 24 × 24 pt" }
+        return String(format:"24 × 24 pt    %d из %d   ·   %.2f%%    /    цель 99%%",hits,count,100*Double(hits)/Double(count))
+    }
     package var signal: Double { Double(predicted)/Double(count) }
     package var summary: String {
         String(format:"Ошибка %.1f%%   ·   P90 %.1f%%   ·   Сигнал %.0f%%",medianError*100,p90*100,signal*100)
     }
     package func regressed(from prior: Self) -> Bool {
-        count != prior.count || medianError > prior.medianError+0.01 ||
+        if let old = prior.iconHits, (iconHits ?? 0) < old { return true }
+        return count != prior.count || medianError > prior.medianError+0.01 ||
             p90 > prior.p90+0.02 || signal < prior.signal-0.05
     }
 }
@@ -81,6 +89,7 @@ package struct MouseFit {
     let model: Model, posture: Posture
     package let metrics: MouseMetrics
     package let lag: Double
+    package var canvas: Point { model.size }
     package var mode: Mode { model.mode }
 }
 
@@ -102,7 +111,7 @@ package enum MouseCalibration {
               let b = clock.firstIndex(where:{ $0 >= progress.duration*0.8 }) else { return nil }
         let train = Array(rows[..<a]), tune = Array(rows[a..<b]), test = Array(rows[b...])
         let neutral = train.compactMap { $0.observation }.filter { $0.openings.min() >= Config.minOpening }
-        guard let posture = Posture(neutral) else { return nil }
+        guard let posture = Posture(neutral,moving:true) else { return nil }
         func usable(_ block: [MouseSample], lag: Double) -> [(Point,Observation)] {
             var accepted = [(Point,Observation)](), pose = posture
             var start = 0, j = 0
@@ -131,15 +140,15 @@ package enum MouseCalibration {
         for lag in [0.0,0.08,0.16] {
             let fitRows = usable(train,lag:lag), validation = usable(tune,lag:lag)
             guard validation.count >= 15 else { continue }
-            let bins = Dictionary(grouping:fitRows) { Int($0.0.x*8) + 8*Int($0.0.y*6) }
-            for mode in [Mode.linear,.geometry,.image,.combined] {
-                let data = bins.keys.sorted().compactMap { key in Fixation(moving:bins[key]!,mode:mode) }
-                guard data.count >= 10, Set(data.map { Int($0.target.x*3)+3*Int($0.target.y*3) }).count >= 6 else { continue }
-                for lambda in Config.lambdas {
+            let tiles = Set(fitRows.map { Int($0.0.x*8)+8*Int($0.0.y*6) })
+            let zones = Set(fitRows.map { Int($0.0.x*3)+3*Int($0.0.y*3) })
+            guard tiles.count >= 10, zones.count >= 6 else { continue }
+            for mode in [Mode.linear,.image,.combined] {
+                for lambda in [0.01,0.05,0.15,0.5] {
                     if Task.isCancelled { return nil }
-                    guard let fit = Ridge(data,mode:mode,lambda:lambda) else { continue }
+                    guard let fit = Ridge(moving:fitRows,mode:mode,lambda:lambda,size:size) else { continue }
                     let errors: [Point] = validation.compactMap { target,o in
-                        guard let row = o.features[mode], let p = fit.predict(row) else { return nil }
+                        guard let row = o.movingRow(mode), let p = fit.predict(row) else { return nil }
                         return (p-target)*size
                     }
                     guard errors.count*5 >= validation.count*4 else { continue }
@@ -147,28 +156,40 @@ package enum MouseCalibration {
                     let missing = 1-Double(errors.count)/Double(validation.count)
                     let score = median(distances) + 0.25*quantile(distances,0.9) + missing*length(size)
                     if score < (best?.0 ?? .infinity) {
-                        best = (score,Model(mode:mode,lambda:lambda,fit:fit,size:size,residuals:errors.map { [$0] }),lag)
+                        best = (score,Model(mode:mode,lambda:lambda,fit:fit,size:size,residuals:errors.map { [$0] },moving:true),lag)
                     }
                 }
             }
         }
-        guard let (_,model,lag) = best else { return nil }
+        guard let (_,chosen,lag) = best else { return nil }
+        // Refit on development frames only. The final block is never used
+        // for feature normalization, pose limits, model selection or refit.
+        let development = usable(train,lag:lag) + usable(tune,lag:lag)
+        guard let final = Ridge(moving:development,mode:chosen.mode,lambda:chosen.lambda,size:size),
+              let calibrated = Posture(neutral + tune.compactMap { $0.observation }.filter {
+                  $0.openings.min() >= Config.minOpening
+              }, moving:true) else { return nil }
+        let model = Model(mode:chosen.mode,lambda:chosen.lambda,fit:final,size:size,
+                          residuals:chosen.residuals,moving:true)
         // Score the actual displayed estimate against the current pointer,
         // including tracking delay. Never give the held-out cursor to Session.
         let session = Session(size:size)
-        var errors = [Double]()
+        var errors = [Double](), hits = 0
         for i in test.indices {
             let row = test[i]
             if i == 0 || row.gap(from:test[i-1]) == 0 {
-                session.installMouseModel(model,posture:posture)
+                session.installMouseModel(model,posture:calibrated)
             }
             session.receive(row.value,time:row.time,now:row.time)
             session.tick(row.time)
-            if let p = session.prediction?.1 { errors.append(distance(p,row.cursor*size)/length(size)) }
+            if let p = session.prediction?.1 {
+                errors.append(distance(p,row.cursor*size)/length(size))
+                if IconTrial.hit(p,target:row.cursor*size,size:size) { hits += 1 }
+            }
         }
         guard errors.count >= 10 else { return nil }
         let stats = MouseMetrics(count:test.count,predicted:errors.count,
-                                 medianError:median(errors),p90:quantile(errors,0.9))
-        return MouseFit(model:model,posture:posture,metrics:stats,lag:lag)
+                                 medianError:median(errors),p90:quantile(errors,0.9),iconHits:hits)
+        return MouseFit(model:model,posture:calibrated,metrics:stats,lag:lag)
     }
 }

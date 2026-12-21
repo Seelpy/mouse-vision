@@ -1,0 +1,40 @@
+import Foundation
+
+// Targets live outside Session. Neither the estimator nor the gaze filter
+// receives the answer. Count only the fresh prediction at confirmation.
+package struct IconTrial {
+    private let targets: [Point]
+    private let size: Point
+    package private(set) var attempts = 0, hits = 0, missing = 0
+    private var shown: Double?
+
+    package init(size: Point) {
+        self.size = size
+        var grid = [Point]()
+        for x in 0..<10 {
+            for y in 0..<10 {
+                let p = Point(Double(x)+Double.random(in:0.2...0.8),Double(y)+Double.random(in:0.2...0.8))
+                grid.append(16 + p/10*(size-32))
+            }
+        }
+        targets = grid.shuffled()
+    }
+
+    package static func hit(_ p: Point, target: Point, size: Point) -> Bool {
+        guard p.min() >= 0, (size-p).min() > 0 else { return false }
+        let offset = p-target
+        return abs(offset.x) <= 12 && abs(offset.y) <= 12
+    }
+
+    package var target: Point? { attempts < targets.count ? targets[attempts] : nil }
+    package var passed: Bool { attempts == 100 && hits >= 99 }
+    package mutating func paint(at now: Double) { if shown == nil { shown = now } }
+    package mutating func confirm(_ prediction: (Double,Point)?, now: Double) {
+        guard let target, let start = shown, now-start >= 0.30 else { return }
+        if let (stamp,p) = prediction, stamp >= start, stamp <= now, now-stamp <= Config.maxAge {
+            if Self.hit(p,target:target,size:size) { hits += 1 }
+        } else { missing += 1 }
+        attempts += 1
+        shown = nil
+    }
+}
