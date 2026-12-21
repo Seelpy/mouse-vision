@@ -1,0 +1,87 @@
+import Foundation
+import simd
+
+package struct Tracker {
+    private var window: [Point] = [], history: [(Double, Point)] = []
+    private var last = -Double.infinity, velocity = Point.zero, previous = Point.zero
+    package private(set) var direction = "нет данных"
+    package init() {}
+
+    package mutating func update(_ point: Point, time: Double, diagonal d: Double) -> Point? {
+        guard time.isFinite, time > last else { return nil }
+        guard point.x.isFinite && point.y.isFinite else { self = Tracker(); return nil }
+        let dt = time - last
+        if dt > Config.maxAge { self = Tracker() }
+        last = time
+        window.append(point)
+        if window.count < 3 { return nil }
+        if window.count > 3 { window.removeFirst() }
+        let p = center(window)
+        func alpha(_ f: Double) -> Double {
+            let k = 2 * Double.pi * f * dt
+            return k/(1+k)
+        }
+        var result = p
+        if let (_, q) = history.last {
+            let a = alpha(1)
+            velocity = (1-a)*velocity + a*((p-previous)/(dt*d))
+            result = q + (p-q)*alpha(min(12, 1.4 + 8*length(velocity)))
+        }
+        previous = p
+        history.removeAll { time - $0.0 > 0.17 }
+        direction = "нет данных"
+        if let item = history.min(by: { abs(time-$0.0-0.12) < abs(time-$1.0-0.12) }),
+           time-item.0 >= 0.07 {
+            let v = result-item.1
+            let i = (Int(round(atan2(v.y,v.x)*4 / .pi))+8)%8
+            direction = length(v) < 0.02*d ? "стабильно" : ["→","↘","↓","↙","←","↖","↑","↗"][i]
+        }
+        history.append((time,result))
+        return result
+    }
+}
+
+package struct Report {
+    package let size: Point, radius: Double
+    package private(set) var hits = 0, available = 0, covered = 0
+    package private(set) var errors: [Double] = [], jitters: [Double] = []
+    package var diagonal: Double { length(size) }
+    package var complete: Bool { errors.count == 9 }
+    package var passed: Bool {
+        complete && hits >= 7 && Double(available)/126 >= 0.85 &&
+        median(errors) <= 0.08*diagonal && errors.max()! <= 0.2*diagonal &&
+        radius <= 0.15*diagonal && median(jitters) <= 0.03*diagonal
+    }
+    package init(size: Point, radius: Double) {
+        self.size = size
+        self.radius = radius
+    }
+    package mutating func record(target: Point, points: [Point]) {
+        available += points.count
+        guard points.count >= 10 else { return }
+        let p = center(points), uv = p/size
+        let error = distance(p, target*size)
+        errors.append(error)
+        jitters.append(quantile(points.map { distance(p,$0) }, 0.9))
+        if error <= radius { covered += 1 }
+        if floor(uv.x*3) == floor(target.x*3), floor(uv.y*3) == floor(target.y*3) { hits += 1 }
+    }
+}
+
+// Fill the validation grid from predictions available at each sample deadline.
+// Consume elapsed deadlines before replacing a prediction with a newer one.
+package struct Sampler {
+    private var next = 0
+    package private(set) var points = [Point]()
+    package init() {}
+    package mutating func tick(start: Double, now: Double, prediction: (Double, Point)?) {
+        while next < 14 {
+            let t = start + 0.475 + Double(next)*0.05
+            guard now >= t else { return }
+            if let (stamp,point) = prediction, stamp <= t, t-stamp <= Config.maxAge {
+                points.append(point)
+            }
+            next += 1
+        }
+    }
+}
