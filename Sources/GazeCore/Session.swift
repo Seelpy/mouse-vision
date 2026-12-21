@@ -2,14 +2,14 @@ import Foundation
 import simd
 
 package enum Phase {
-    case start, loading, prepare, train, fit, correct, validate, result, canvas, paused, failure
+    case start, loading, prepare, eyelids, train, fit, correct, validate, result, canvas, paused, failure
     package var active: Bool {
         switch self {
         case .start, .paused, .failure: return false
         default: return true
         }
     }
-    package var timed: Bool { [.prepare,.train,.correct,.validate].contains(self) }
+    package var timed: Bool { [.prepare,.eyelids,.train,.correct,.validate].contains(self) }
 }
 
 // Called on the main thread. The UI acknowledges the first paint of each target.
@@ -30,6 +30,9 @@ package final class Session {
     package var fitRequest: (([Mode:[Fixation]]) -> Void)?
     package var target: Point? { phase.timed ? targets[index] : nil }
     private var posture: Posture?
+    package var personalizedBlink: Bool { posture?.eyelids.personalized == true }
+    package private(set) var blinkCount = 0
+    private var inBlink = false
     package private(set) var progress = 0.0
     package private(set) var ready = false
     package private(set) var estimate = ""
@@ -37,7 +40,7 @@ package final class Session {
     private var pending = Window()
     private var preview: Preview?
     private var suspended: Phase?
-    private var sets: [Mode:[Fixation]] = [.geometry: [], .image: []]
+    private var sets: [Mode:[Fixation]] = Dictionary(uniqueKeysWithValues:Mode.allCases.map { ($0,[Fixation]()) })
     private var groups = [[(Double,Point)]]()
     private var sampler = Sampler()
     private var missingSince: Double?
@@ -85,7 +88,7 @@ package final class Session {
 
     package func pause() {
         if phase != .loading {
-            suspended = [.train,.correct,.validate].contains(phase) ? phase : nil
+            suspended = [.eyelids,.train,.correct,.validate].contains(phase) ? phase : nil
         }
         phase = .paused
         resetTarget()
@@ -125,7 +128,10 @@ package final class Session {
 
     private func reject(_ reason: Issue, now: Double) {
         clearPrediction()
-        posture?.reset()
+        if reason == .blink {
+            if !inBlink { blinkCount += 1 }
+            inBlink = true
+        } else { posture?.reset() }
         clearPending()
         if phase == .validate && measuring != nil && reason != .blink {
             measuring = nil
@@ -160,6 +166,15 @@ package final class Session {
         }
         guard phase.timed || phase == .canvas else { return }
         if phase.timed && time < (start ?? .infinity) { return }
+        if phase == .eyelids {
+            // Vision may lose contours entirely when both eyes close. In that
+            // case no patch is learned and the geometry fallback remains active.
+            if case .success(let f) = value, let posture,
+               distance(f.middle,posture.reference) < 0.18*posture.spacing {
+                pending.add(f,time:time,duration:0.25)
+            } else { clearPending() }
+            return
+        }
         let frame: Observation
         switch value {
         case .failure(let reason): return reject(reason, now: now)
@@ -179,6 +194,7 @@ package final class Session {
             return
         }
         if let reason = posture?.check(frame) { return reject(reason, now: now) }
+        inBlink = false
         if let missingSince, now-missingSince > 2 {
             correct()
             return
@@ -245,6 +261,14 @@ package final class Session {
     // Only the explicit key event commits a label. A key pressed too early is
     // never queued, and a held key cannot commit the following target.
     package func confirm(at now: Double) {
+        if phase == .eyelids, let start, now-start >= 0.35 {
+            let recent = pending.frames.filter { now-$0.0 <= 0.42 }
+            if let last = recent.last, now-last.0 <= Config.maxAge {
+                posture?.eyelids.learn(recent.map { $0.1 })
+            }
+            beginTraining()
+            return
+        }
         guard phase.timed, start != nil, measuring == nil, ready,
               let frameTime, now-frameTime <= Config.maxAge else { return }
         switch phase {
@@ -254,8 +278,7 @@ package final class Session {
             guard let fresh = Posture(neutral) else { return }
             posture = fresh
             preview = Preview(neutral)
-            sets = [.geometry: [], .image: []]
-            move(.train, Config.grid(test:false))
+            move(.eyelids,[Point(0.5,0.5)])
         case .train:
             var retained: [Mode:[Fixation]] = [:]
             for (mode, previous) in sets {
@@ -268,6 +291,7 @@ package final class Session {
                 issue = "Недостаточно кадров. Удерживайте взгляд на цели"
                 return
             }
+            posture?.eyelids.addOpen(pending.frames.map { $0.1 })
             sets = retained
             if index+1 == targets.count {
                 move(.fit)
@@ -288,6 +312,12 @@ package final class Session {
             sampler = Sampler()
         default: break
         }
+    }
+
+    package func beginTraining() {
+        guard phase == .eyelids else { return }
+        sets = Dictionary(uniqueKeysWithValues:Mode.allCases.map { ($0,[Fixation]()) })
+        move(.train, Config.grid(test:false))
     }
 
     package func skipCorrection() {

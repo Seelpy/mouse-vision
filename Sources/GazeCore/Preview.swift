@@ -27,7 +27,7 @@ struct Preview {
     var fits = [Mode:Ridge]()
     init(_ neutral: [Observation]) {
         var references = [Mode:Point]()
-        for mode in Mode.allCases {
+        for mode in [Mode.geometry, .image] {
             let points = neutral.compactMap { $0.signal(mode) }
             if points.count >= 5 { references[mode] = center(points) }
         }
@@ -42,12 +42,12 @@ struct Preview {
     }
 
     func predict(_ frame: Observation) -> (Point, String)? {
-        for mode in Mode.allCases {
+        for mode in [Mode.geometry, .image] {
             if let row = frame.features[mode], let uv = fits[mode]?.predict(row) {
                 return (uv, "Предварительная модель")
             }
         }
-        for mode in Mode.allCases {
+        for mode in [Mode.geometry, .image] {
             if let base = baseline[mode], let signal = frame.signal(mode) {
                 let gain = mode == .geometry ? Point(-4.5,7) : Point(-6,10)
                 return (Point(0.5,0.5) + (signal-base)*gain, "Грубая оценка")
@@ -74,7 +74,7 @@ struct Window {
 
     var stable: Bool {
         let recent = frames.suffix(12)
-        for mode in Mode.allCases {
+        for mode in [Mode.geometry, .image] {
             let points = recent.compactMap { $0.1.signal(mode) }
             if points.count < 8 { continue }
             let m = center(points)

@@ -41,11 +41,23 @@ package struct Ridge {
         let columns = 0..<p
         let means = columns.map { j in data.reduce(0) { $0 + $1.row[j] } / count }
         var scale = [Double](repeating: 1, count: p)
-        if mode == .geometry {
-            for j in columns {
+        if mode == .geometry || mode == .linear || mode == .combined {
+            for j in columns where mode != .combined || j < 2 {
                 let std = sqrt(data.reduce(0) { $0 + pow($1.row[j]-means[j], 2) }/count)
                 scale[j] = std < 0.00001 ? 0 : 1/std
             }
+        }
+        if mode == .combined {
+            // Give the two pupil coordinates and the image block comparable
+            // energy. Estimate the scaling only on this fold's training rows.
+            guard p == 122 else { return nil }
+            var imageEnergy = 0.0
+            for sample in data {
+                for j in 2..<p { imageEnergy += pow(sample.row[j]-means[j],2) }
+            }
+            guard imageEnergy > 1e-8 else { return nil }
+            let factor = sqrt(2*count/imageEnergy)
+            for j in 2..<p { scale[j] = factor }
         }
         var sum = 0.0
         for sample in data {
@@ -115,14 +127,22 @@ package struct Model {
                 }
                 guard let fit = Ridge(all, mode: mode, lambda: lambda) else { continue }
                 let model = Model(mode: mode, lambda: lambda, fit: fit, size: size, residuals: errors)
-                let score = model.errors(.zero).reduce(0,+)/16
+                // Penalize both systematic fixation error and unstable frames.
+                let score = errors.reduce(0.0) { total, frames in
+                    let fixation = center(frames)
+                    let spread = quantile(frames.map { distance($0,fixation) },0.90)
+                    return total + length(fixation) + 0.25*spread
+                } / 16
                 if score.isFinite && score <= (best[mode]?.error ?? .infinity) {
                     best[mode] = (model,score)
                 }
             }
         }
-        if let g = best[.geometry], g.error <= (best[.image]?.error ?? .infinity)*1.05 { return g.model }
-        return best[.image]?.model
+        guard let minimum = best.values.map({ $0.error }).min() else { return nil }
+        for mode in [Mode.linear, .geometry, .image, .combined] {
+            if let candidate = best[mode], candidate.error <= minimum*1.03 { return candidate.model }
+        }
+        return nil
     }
 }
 

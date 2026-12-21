@@ -109,6 +109,13 @@ final class Canvas: NSView {
             text("Смотрите на синюю точку. Оранжевое кольцо показывает оценку взгляда.", mid+19, 16, slate)
             text("Когда кольцо вокруг цели станет зелёным, нажмите Enter. Повторите для каждой точки.", mid+44, 16, slate)
             text("Камера нужна для отслеживания глаз. Видео остаётся на Mac.", mid+161, 13, slate)
+        case .eyelids:
+            text("Настройка моргания",mid-111,30,ink,.bold)
+            text("Закройте глаза на секунду",mid-48,22,ink,.medium)
+            text("Не открывая глаз, нажмите Enter. Затем откройте глаза.",mid-7,17,slate)
+            text("Приложение сравнит вид открытых и закрытых глаз.",mid+36,15,slate)
+            text("S   Пропустить и использовать только раскрытие век",mid+91,14,blue,.semibold)
+            session.show(at:clockTime())
         case .prepare,.train,.correct,.validate:
             drawTarget(now)
         case .result:
@@ -153,7 +160,9 @@ final class Canvas: NSView {
         if outside { caption += " за краем" }
         let extra = session.phase == .correct ? "     S  Пропустить поправку" : ""
         let legend = showPreview ? "Оранжевый круг — взгляд    ·    \(caption)     V  Скрыть" : "V  Показать оценку взгляда"
-        text(legend+extra,side+52,13,slate,.medium)
+        let mode = session.personalizedBlink ? "Учтён образец век" : "По раскрытию век"
+        let note = session.phase == .train && session.index == 0 ? "     ·    " + mode : ""
+        text(legend+extra+note,side+52,13,slate,.medium)
 
         dot(p, 14, .white, blue.withAlphaComponent(0.32))
         if session.progress > 0 {
@@ -175,7 +184,7 @@ final class Canvas: NSView {
     private func drawReport() {
         guard let report = session.report else { return }
         let title = !report.complete ? "Недостаточно данных" :
-            report.passed ? "Калибровка пройдена" : "Точность ниже цели"
+            report.passed ? "Крупные зоны распознаны" : "Точность ниже цели"
         text("ПРОВЕРКА   /   ПОПЫТКА \(session.attempt)", mid-193, 13, blue, .bold)
         text(title, mid-161, 32, ink, .bold)
         let box = CGRect(x: bounds.midX-348, y: mid-96, width: 696, height: 105)
@@ -209,7 +218,9 @@ final class Canvas: NSView {
         if !status.isEmpty { text(status, bounds.height-48, 15, slate, .medium) }
         if diagnostic, let model = session.model {
             let offset = String(format: "Δ  %+.0f, %+.0f pt", session.delta.x, session.delta.y)
+            let detector = session.personalizedBlink ? "Персональный" : "По векам"
             let lines = [
+                "Фильтр морганий   \(detector)   ·   \(session.blinkCount) эп.",
                 "\(model.mode.rawValue)    λ \(model.lambda)     \(offset)",
                 performance, "Движение   \(session.tracker.direction)",
                 "Последний отказ   " + (session.lastIssue.isEmpty ? "—" : session.lastIssue),
@@ -217,7 +228,7 @@ final class Canvas: NSView {
                 "Пробел  Пауза     Esc  Завершить сеанс"
             ]
             ink.withAlphaComponent(0.94).setFill()
-            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:178),xRadius:16,yRadius:16).fill()
+            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:203),xRadius:16,yRadius:16).fill()
             for (i,line) in lines.enumerated() {
                 text(line, 34+Double(i)*25, 14, .white, .medium, x:232,width:418)
             }

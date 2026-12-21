@@ -5,11 +5,11 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.2"
+    package static let version = "0.3"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
-    package static let blink = 0.55, reopen = 0.72, maxShift = 0.22
+    package static let blink = 0.65, reopen = 0.76, maxShift = 0.22
     package static let scale = 0.85...1.15, angles = [10.0, 8, 8]
     package static let fixations = [Point(0.5, 0.5), Point(0.2, 0.2), Point(0.8, 0.8)]
     package static let lambdas = [0.0001, 0.001, 0.01, 0.1, 1]
@@ -112,6 +112,8 @@ package enum Issue: String, Error {
 package enum Mode: String, CaseIterable {
     case geometry = "Геометрия"
     case image = "Изображение"
+    case linear = "Линейная"
+    case combined = "Совместная"
 }
 
 package struct Observation {
@@ -128,6 +130,8 @@ package struct Observation {
         var values: [Mode:[Double]] = [.image: left.image + right.image]
         if let l = left.pupil, let r = right.pupil {
             let g = (l+r)/2
+            values[.linear] = [g.x,g.y]
+            values[.combined] = [g.x,g.y] + left.image + right.image
             values[.geometry] = [g.x, g.y, g.x*g.x, g.x*g.y, g.y*g.y]
         }
         features = values
@@ -136,10 +140,12 @@ package struct Observation {
 
 package struct Posture {
     let reference: Point, spacing: Double, opening: Point, angles: [Double?]
-    var closed = false, ready = 0
+    var eyelids: Eyelids
+    var ready = 0
 
     package init?(_ frames: [Observation]) {
         guard frames.count >= Config.minimumFrames else { return nil }
+        eyelids = Eyelids(frames)
         reference = center(frames.map { $0.middle })
         spacing = median(frames.map { $0.spacing })
         opening = Point(quantile(frames.map { $0.openings.x }, 0.75),
@@ -151,12 +157,10 @@ package struct Posture {
         }
     }
 
-    package mutating func reset() { ready = 0 }
+    package mutating func reset() { ready = 0; eyelids.reset() }
 
     package mutating func check(_ frame: Observation) -> Issue? {
-        let ratio = (frame.openings/opening).min()
-        if ratio < Config.blink { closed = true }
-        if closed && ratio <= Config.reopen { reset(); return .blink }
+        if eyelids.blocks(frame,relative:frame.openings/opening) { ready = 0; return .blink }
         guard distance(frame.middle, reference) <= Config.maxShift*spacing,
               Config.scale.contains(frame.spacing/spacing) else { reset(); return .pose }
         for i in angles.indices {
@@ -168,7 +172,6 @@ package struct Posture {
             }
         }
         ready = min(3, ready+1)
-        if ready == 3 { closed = false }
         return nil
     }
     package var stable: Bool { ready >= 3 }

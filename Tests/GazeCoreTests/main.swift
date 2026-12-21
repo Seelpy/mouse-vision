@@ -61,25 +61,61 @@ var incomplete = Report(size:size,radius:12)
 incomplete.record(target: Point(0.16,0.16),points:Array(repeating: Point(-2,100),count:14))
 check(incomplete.hits == 0 && !incomplete.passed,"outside predictions are misses")
 
-func observation(_ t: Point, opening: Double = 6, shift: Double = 0, pupils: Bool = true) -> Observation {
+func observation(_ t: Point, opening: Double = 6, shift: Double = 0, pupils: Bool = true, shut: Bool = false, wink: Bool = false) -> Observation {
     func eye(_ x: Double) -> Eye {
         let c = Point(x+shift,120)
         let bounds = [Point(-20,0),Point(0,-opening),Point(20,0),Point(0,opening)].map { c+$0 }
         let pupil = c+(t-Point(0.5,0.5))*Point(8,5)
         return try! Eye(contour:bounds,pupils:pupils ? [pupil] : []) { p in
-            p.x > c.x ? 180 : 40
+            if shut || (wink && x == 80) { return p.y > c.y ? 190 : 35 }
+            return p.x > c.x ? 180 : 40
         }
     }
     return Observation(eye(80),eye(200),yaw:0,pitch:0,roll:0)
 }
 
+func syntheticJitter() -> Double {
+    var tracker = Tracker()
+    var samples = [Point]()
+    let screen = Point(2048,1254), target = screen/2
+    for i in 0..<330 {
+        let t = Double(i)
+        let noise = Point(58*sin(t*0.71) + 32*sin(t*1.55), 44*cos(t*0.95)+22*cos(t*0.38))
+        if let p = tracker.update(target+noise,time:t/30,diagonal:length(screen)), i >= 30 {
+            samples.append(p)
+        }
+    }
+    let focus = center(samples)
+    return quantile(samples.map { distance($0,focus) },0.9)
+}
+let noiseScore = syntheticJitter()
+print("Stationary trace P90: \(noiseScore) pt")
+check(noiseScore < 18,"fixed-input jitter near 12.5 pt (0.2 baseline 36.98)")
+var still = Tracker()
+for i in 0..<12 {
+    let v = still.update(i == 7 || i == 8 ? b : a,time:Double(i)/30,diagonal:d)
+    if i == 8 { check(v == a,"two-frame blink spike rejected") }
+}
+var gentle = Tracker()
+for i in 0..<43 {
+    let p = gentle.update(i < 12 ? a : a+Point(30,0),time:Double(i)/30,diagonal:d)
+    if i == 42 { check(distance(p!,a+Point(30,0)) < 5,"small sustained shifts still move marker") }
+}
+let alternate = training.map { fixture($0,[$0.x,$0.y] + Array(repeating:0.0,count:120)) }
+check(Ridge(alternate,mode:.combined,lambda:0.01) == nil,"reject flat image block")
+let mixed = training.map { t in
+    fixture(t,[t.x,0.0] + (0..<120).map { $0%2 == 0 ? t.y : 0 })
+}
+let joint = Model.select([.combined:mixed,.linear:training.map { fixture($0,[$0.x,0]) }],size:size)
+check(joint?.mode == .combined && joint!.radius(.zero) <= 13,"combined model recovers complementary axes")
+
 let normal = observation(Point(0.5,0.5))
 var pose = Posture(Array(repeating:normal,count:24))!
 check(pose.check(observation(.zero,opening:1)) == .blink,"blink")
-for _ in 0..<2 { _ = pose.check(normal) }
+for _ in 0..<4 { _ = pose.check(normal) }
 check(!pose.stable,"recovery waits")
 _ = pose.check(normal)
-check(pose.stable,"three good frames")
+check(pose.stable,"reopen hysteresis then three good frames")
 check(pose.check(observation(.zero,shift:55)) == .pose,"head displacement")
 check(observation(.zero,pupils:false).features[.geometry] == nil,"pupil unavailable")
 let session = Session(size:size)
@@ -95,6 +131,11 @@ func feed(_ frame: Result<Observation, Issue>) {
 for _ in 0..<180 { feed(.success(normal)) }
 check(session.phase == .prepare && session.ready, "neutral does not auto-advance")
 session.confirm(at:now+0.01)
+check(session.phase == .eyelids, "collect personal eyelid sample")
+let closed = observation(Point(0.95,0.1),shut:true)
+for _ in 0..<30 { feed(.success(closed)) }
+session.confirm(at:now+0.01)
+check(session.personalizedBlink,"learn closed image even with false open contours")
 let first = session.target!
 check(session.phase == .train && session.targets.prefix(4).allSatisfy {
     abs($0.x-0.5) > 0.4 && abs($0.y-0.5) > 0.4
@@ -144,6 +185,25 @@ check(previewSeen && correctionSeen && validationSeen, "live marker across all t
 session.canvas()
 for _ in 0..<5 { feed(.success(normal)) }
 check(session.prediction != nil,"canvas tracking")
+let initialCount = session.blinkCount
+var leaked = 0
+for _ in 0..<60 {
+    feed(.success(closed))
+    if session.prediction != nil { leaked += 1 }
+}
+check(leaked == 0,"no leaking predictions on any closed frame")
+check(session.prediction == nil && session.issue == Issue.blink.rawValue && session.blinkCount == initialCount+1,
+      "eyes held shut for two seconds never generate new points")
+for _ in 0..<4 { feed(.success(normal)) }
+check(session.prediction == nil,"no premature marker during reopening")
+feed(.success(normal))
+check(session.prediction != nil, "reopen without old samples")
+feed(.success(observation(.zero,wink:true)))
+check(session.prediction == nil, "one closed eye with misleading geometry")
+for _ in 0..<6 { feed(.success(normal)) }
+feed(.success(observation(.zero,opening:4.7)))
+check(session.prediction == nil, "fast closing edge gated before full closure")
+for _ in 0..<6 { feed(.success(normal)) }
 feed(.failure(.multiple))
 check(session.prediction == nil,"hide for second face")
 for _ in 0..<5 { feed(.success(normal)) }
@@ -159,4 +219,25 @@ session.confirm(at:now+0.01)
 check(session.phase == .correct,"resume enters correction")
 session.skipCorrection()
 check(session.phase == .canvas || session.phase == .validate, "skip noisy correction")
+for skip in [true,false] {
+    let candidate = Session(size:size)
+    candidate.prepare()
+    candidate.show(at:0)
+    for i in 1...58 {
+        let t = Double(i)/30
+        candidate.receive(.success(normal),time:t,now:t)
+    }
+    candidate.confirm(at:2)
+    candidate.show(at:2)
+    if skip { candidate.beginTraining() }
+    else {
+        for i in 1...20 {
+            let t = 2+Double(i)/30
+            candidate.receive(.success(normal),time:t,now:t)
+        }
+        candidate.confirm(at:2.7)
+    }
+    check(!candidate.personalizedBlink && candidate.phase == .train,
+          skip ? "skip optional blink setup" : "reject indistinguishable closed template")
+}
 print("\(tests) checks passed")
