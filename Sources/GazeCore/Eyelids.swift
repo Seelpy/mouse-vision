@@ -29,19 +29,20 @@ struct Eyelids {
             separation = gap
         }
 
-        func matches(_ row: [Double], recovering: Bool) -> Bool {
+        // A single weak image match is common when looking down. Require
+        // corroboration from the other eye or a low aperture in that case.
+        func match(_ row: [Double], recovering: Bool) -> Int {
             let shut = Self.rms(row,closed)
-            guard shut < separation * (recovering ? 0.97 : 0.83) else { return false }
+            guard shut < separation * (recovering ? 0.84 : 0.73) else { return 0 }
             let visible = open.map { Self.rms(row,$0) }.min()!
-            return shut < visible * (recovering ? 1.06 : 0.86)
+            if shut < 0.48*separation && shut < 0.55*visible { return 2 }
+            return shut < visible * (recovering ? 0.91 : 0.77) ? 1 : 0
         }
     }
 
     private var templates: [Template?] = [nil,nil]
     private var openRows: [[Double]]
     private var previous: Point?
-    private var latched = false
-    private var consecutive = 0
     var personalized: Bool { templates.contains { $0 != nil } }
 
     init(_ frames: [Observation]) {
@@ -59,7 +60,6 @@ struct Eyelids {
             templates[i] = Template(open:a,shut:b)
         }
         openRows.removeAll()
-        latched = true
         reset()
     }
 
@@ -73,27 +73,24 @@ struct Eyelids {
         }
     }
 
-    mutating func reset() { previous = nil; consecutive = 0 }
+    mutating func reset() { previous = nil }
 
-    mutating func blocks(_ frame: Observation, relative: Point) -> Bool {
-        let abrupt = previous.map { ($0-relative).max() > 0.19 && relative.min() < 0.86 } ?? false
+    mutating func suspect(_ frame: Observation, relative: Point,
+                          recovering: Bool, useTemplate: Bool) -> Bool {
+        let abrupt = previous.map { ($0-relative).max() > 0.20 && relative.min() < 0.81 } ?? false
         previous = relative
-        var shut = relative.min() < Config.blink || abrupt
-        if let row = frame.features[.image] {
-            for i in 0..<2 where templates[i] != nil {
-                if templates[i]!.matches(patch(row,i),recovering:latched) { shut = true }
+        let threshold = recovering ? Config.reopen : Config.blink
+        if relative.max() < threshold || relative.min() < threshold*0.75 { return true }
+        if useTemplate, let row = frame.features[.image] {
+            var weakMatches = 0
+            for i in 0..<2 {
+                guard let template = templates[i] else { continue }
+                let match = template.match(patch(row,i),recovering:recovering)
+                if match == 2 || (match == 1 && relative[i] < threshold+0.12) { return true }
+                weakMatches += match
             }
+            if weakMatches == 2 { return true }
         }
-        if shut || (latched && relative.min() < Config.reopen) {
-            latched = true
-            consecutive = 0
-            return true
-        }
-        if latched {
-            consecutive += 1
-            if consecutive < 3 { return true }
-            latched = false
-        }
-        return false
+        return abrupt
     }
 }

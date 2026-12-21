@@ -140,7 +140,7 @@ final class Canvas: NSView {
         let counter = session.targets.count == 1 ? "" : "    ·    \(session.index+1) из \(session.targets.count)"
         let amber = NSColor(srgbRed:0.94, green:0.37, blue:0.035, alpha:1)
         let green = NSColor(srgbRed:0.03, green:0.52, blue:0.33, alpha:1)
-        let tracking = session.prediction.flatMap { now-$0.0 <= Config.maxAge ? $0.1 : nil }
+        let tracking = session.marker(at:now)
         let outside = tracking.map { $0.min() < 0 || (session.size-$0).min() <= 0 } ?? false
 
         let badge = NSRect(x:bounds.midX-346, y:side-7, width:692, height:90)
@@ -155,6 +155,7 @@ final class Canvas: NSView {
         }
         if measuring { prompt = "Измеряем точность. Удерживайте взгляд" }
         if !session.issue.isEmpty { prompt = session.issue }
+        if session.holding { prompt = "Удерживайте взгляд на синей точке" }
         if session.ready && outside { prompt = "Смотрите на синюю точку и нажмите Enter. Прогноз может быть за краем" }
         if now < session.feedbackUntil && !session.canConfirm && !measuring && session.issue.isEmpty {
             prompt = session.feedback
@@ -166,6 +167,9 @@ final class Canvas: NSView {
             caption = "Без новой поправки"
         }
         let extra = session.phase == .correct ? "     S  Пропустить поправку" : ""
+        if session.issue == Issue.blink.rawValue && session.personalizedBlink {
+            prompt = "Если глаза открыты, нажмите B для проверки только по векам"
+        }
         let legend = showPreview ? "Оранжевый круг — взгляд    ·    \(caption)     V  Скрыть" : "V  Показать оценку взгляда"
         let mode = session.personalizedBlink ? "Учтён образец век" : "По раскрытию век"
         let note = session.phase == .train && session.index == 0 ? "     ·    " + mode : ""
@@ -235,18 +239,20 @@ final class Canvas: NSView {
     private func drawGaze(_ now: Double) {
         var status = session.issue
         if status.isEmpty && now < session.feedbackUntil { status = session.feedback }
-        if let (time,p) = session.prediction, now-time <= Config.maxAge {
+        if let p = session.marker(at:now) {
             if p.min() >= 0 && (session.size-p).min() > 0 {
                 dot(p, session.radius, blue.withAlphaComponent(0.14), blue.withAlphaComponent(0.55))
                 dot(p, 3, blue)
             } else { status = "Оценка за краем" }
-            painted(time,now)
+            if let time = session.prediction?.0 { painted(time,now) }
         }
         if !status.isEmpty { text(status, bounds.height-48, 15, slate, .medium) }
         if diagnostic, let model = session.model {
             let offset = String(format: "Δ  %+.0f, %+.0f pt", session.delta.x, session.delta.y)
             let detector = session.personalizedBlink ? "Персональный" : "По векам"
+            let state = session.holding ? "Удержание" : (session.prediction == nil ? "Ждём сигнал" : "Слежение")
             let lines = [
+                "\(state)    ·    120 мс    ·    B   Фильтр век",
                 "Фильтр морганий   \(detector)   ·   \(session.blinkCount) эп.",
                 "\(model.mode.rawValue)    λ \(model.lambda)     \(offset)",
                 performance, "Движение   \(session.tracker.direction)",
@@ -255,7 +261,7 @@ final class Canvas: NSView {
                 "Пробел  Пауза     Esc  Завершить сеанс"
             ]
             ink.withAlphaComponent(0.94).setFill()
-            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:203),xRadius:16,yRadius:16).fill()
+            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:228),xRadius:16,yRadius:16).fill()
             for (i,line) in lines.enumerated() {
                 text(line, 34+Double(i)*25, 14, .white, .medium, x:232,width:418)
             }

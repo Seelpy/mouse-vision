@@ -30,16 +30,30 @@ package final class Session {
     package var fitRequest: (([Mode:[Fixation]]) -> Void)?
     package var target: Point? { phase.timed ? targets[index] : nil }
     private var posture: Posture?
-    package var personalizedBlink: Bool { posture?.eyelids.personalized == true }
+    package private(set) var useTemplate = true
+    package var personalizedBlink: Bool { useTemplate && posture?.eyelids.personalized == true }
+    private var gate = SignalGate()
+    package var holding: Bool { gate.pending && !gate.lost }
+
+    package func marker(at now: Double) -> Point? {
+        guard let frameTime, now-frameTime <= Config.maxAge else { return nil }
+        if let prediction, now-prediction.0 <= Config.maxAge { return prediction.1 }
+        return gate.display(at:now)
+    }
+
+    package func toggleTemplate() {
+        useTemplate.toggle()
+        explain(useTemplate ? "Персональный фильтр разрешён" : "Проверяем только раскрытие век",
+                at:frameTime ?? 0)
+    }
     package private(set) var blinkCount = 0
-    private var inBlink = false
     package private(set) var progress = 0.0
     package private(set) var ready = false
     package private(set) var feedback = ""
     package private(set) var feedbackUntil = 0.0
     package private(set) var correctionNotice = ""
     package var canConfirm: Bool {
-        guard phase.timed, start != nil, measuring == nil else { return false }
+        guard phase.timed, start != nil, measuring == nil, !gate.pending else { return false }
         // Stability guides the user. Only valid camera data is required for a
         // manual label. Off-screen coordinates must never veto a confirmation.
         return ready || (progress >= 1 && [.prepare,.train,.correct].contains(phase))
@@ -68,6 +82,7 @@ package final class Session {
 
     private func resetTarget() {
         start = nil
+        gate = SignalGate()
         feedback = ""
         feedbackUntil = 0
         sampler = Sampler()
@@ -144,11 +159,19 @@ package final class Session {
     }
 
     private func reject(_ reason: Issue, now: Double) {
+        let soft = reason == .blink || reason == .eyes || reason == .pupil
+        if soft, let frameTime {
+            let wasClosed = gate.closed
+            gate.interrupt(reason,time:frameTime,last:prediction?.1)
+            prediction = nil
+            ready = false
+            if !gate.lost { return }
+            if gate.closed && !wasClosed { blinkCount += 1 }
+        } else {
+            gate = SignalGate()
+        }
         clearPrediction()
-        if reason == .blink {
-            if !inBlink { blinkCount += 1 }
-            inBlink = true
-        } else { posture?.reset() }
+        posture?.reset()
         clearPending()
         if phase == .validate && measuring != nil && reason != .blink {
             measuring = nil
@@ -159,6 +182,16 @@ package final class Session {
         if phase == .canvas && (reason == .absent || reason == .stale || reason == .multiple) {
             if missingSince == nil { missingSince = now }
         }
+    }
+
+    // A very short gap preserves the filter and the in-progress fixation.
+    // Longer gaps require a stable reopening before starting a fresh filter.
+    private func resumeSignal(at time: Double) -> Bool {
+        let brief = holding
+        guard gate.accept(time:time) else { return false }
+        if brief { tracker.resume(at:time) }
+        issue = ""
+        return true
     }
 
     private func sample(_ now: Double) {
@@ -198,10 +231,10 @@ package final class Session {
         case .success(let observation): frame = observation
         }
         let elapsed = time - (start ?? time)
-        issue = ""
         if phase == .prepare {
             guard frame.openings.min() >= Config.minOpening else { return reject(.blink, now: now) }
-            if model != nil, let reason = posture?.check(frame) { return reject(reason,now:now) }
+            if model != nil, let reason = posture?.check(frame,recovering:gate.closed,useTemplate:useTemplate) { return reject(reason,now:now) }
+            guard resumeSignal(at:time) else { return }
             pending.add(frame,time:time,duration:Config.neutralTime)
             if preview == nil && pending.frames.count >= 6 {
                 preview = Preview(pending.frames.map { $0.1 })
@@ -210,17 +243,18 @@ package final class Session {
             updateProgress(duration:Config.neutralTime, count:Config.minimumFrames)
             return
         }
-        if let reason = posture?.check(frame) { return reject(reason, now: now) }
-        inBlink = false
+        if let reason = posture?.check(frame,recovering:gate.closed,useTemplate:useTemplate) { return reject(reason, now: now) }
         if let missingSince, now-missingSince > 2 {
             correct()
             return
         }
         missingSince = nil
         if phase == .train {
+            guard resumeSignal(at:time) else { return }
             showPrediction(frame,time:time)
         } else {
             guard let raw = model?.raw(frame) else { return reject(.pupil, now:now) }
+            guard resumeSignal(at:time) else { return }
             estimate = phase == .correct ? "До поправки" : "Оценка взгляда"
             filter(phase == .correct ? raw : raw+delta, time:time)
         }
@@ -395,7 +429,7 @@ package final class Session {
         if phase == .validate, let measuring {
             progress = min(1,(now-measuring)/Config.collect)
             guard now-measuring >= Config.collect else { return }
-            if sampler.points.count < 10 || prediction == nil {
+            if sampler.points.count < 10 {
                 resetTarget()
                 issue = "Сигнал прервался. Повторите эту точку"
                 return

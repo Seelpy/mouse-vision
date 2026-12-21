@@ -10,6 +10,19 @@ func check(_ value: Bool, _ label: String) {
     print("PASS  \(label)")
 }
 
+let full = Point(1920,1080)
+for rect in [CGRect(x:0.31,y:0.15,width:0.24,height:0.44),
+             CGRect(x:0,y:0.8,width:0.21,height:0.2),
+             CGRect(x:0.7,y:0,width:0.30,height:0.43)] {
+    let crop = FaceCrop(face:rect,frame:full)!
+    let eye = CGPoint(x:0.24,y:0.63)
+    let original = pixel(eye,box:rect,frame:full)
+    let recovered = pixel(eye,box:crop.global(crop.localFace),frame:full)
+    check(distance(original,recovered) < 1e-8 && crop.rect.width < full.x &&
+          CGRect(x:0,y:0,width:full.x,height:full.y).contains(crop.rect),
+          "face crop preserves landmark with clipped padding")
+}
+check(FaceCrop(face:.zero,frame:full) == nil,"reject empty face crop")
 let size = Point(1440,900), d = length(size)
 let training = Config.grid(test:false), validation = Config.grid(test:true)
 check(Set(training).count == 16 && Set(validation).count == 9 &&
@@ -112,10 +125,10 @@ check(joint?.mode == .combined && joint!.radius(.zero) <= 13,"combined model rec
 let normal = observation(Point(0.5,0.5))
 var pose = Posture(Array(repeating:normal,count:24))!
 check(pose.check(observation(.zero,opening:1)) == .blink,"blink")
-for _ in 0..<4 { _ = pose.check(normal) }
+for _ in 0..<2 { _ = pose.check(normal) }
 check(!pose.stable,"recovery waits")
 _ = pose.check(normal)
-check(pose.stable,"reopen hysteresis then three good frames")
+check(pose.stable,"pose readiness takes three usable frames")
 check(pose.check(observation(.zero,shift:55)) == .pose,"head displacement")
 check(observation(.zero,pupils:false).features[.geometry] == nil,"pupil unavailable")
 let session = Session(size:size)
@@ -144,6 +157,14 @@ for _ in 0..<210 { feed(.success(normal)) }
 check(session.index == 0 && session.ready, "steady off-target gaze never auto-advances")
 check(distance(session.prediction!.1,size/2) < 1 && distance(session.prediction!.1,first*size) > 0.2*d,
       "live preview independent from current target")
+let beforeGap = session.marker(at:now+0.01)
+feed(.success(closed))
+session.confirm(at:now+0.01)
+check(!session.canConfirm && session.index == 0 && session.progress == 1 &&
+      session.marker(at:now+0.01) == beforeGap && session.prediction == nil,
+      "brief interruption retains calibration progress without admitting samples")
+feed(.success(normal))
+check(session.ready && session.canConfirm,"short interruption resumes immediately")
 feed(.failure(.absent))
 session.confirm(at:now+0.01)
 check(session.index == 0 && !session.ready && session.prediction == nil && session.progress == 0,"signal loss clears pending confirmation")
@@ -186,6 +207,33 @@ check(previewSeen && correctionSeen && validationSeen, "live marker across all t
 session.canvas()
 for _ in 0..<5 { feed(.success(normal)) }
 check(session.prediction != nil,"canvas tracking")
+let frozen = session.marker(at:now+0.01)!
+let baselineCount = session.blinkCount
+var flickers = 0
+for i in 0..<120 {
+    feed(.success(i%2 == 0 ? closed : normal))
+    if session.marker(at:now+0.01) != frozen || !session.issue.isEmpty { flickers += 1 }
+}
+check(flickers == 0 && session.blinkCount == baselineCount, "120 alternating frames without flicker or false events")
+for _ in 0..<3 { feed(.success(closed)) }
+check(session.prediction == nil && session.marker(at:now+0.01) == frozen && session.holding,
+      "three uncertain frames hold one position")
+feed(.success(normal))
+check(session.prediction != nil && session.marker(at:now+0.01) == frozen && !session.holding,
+      "resume without filter restart")
+feed(.failure(.eyes))
+check(session.marker(at:now+0.01) == frozen && session.prediction == nil, "isolated landmark failure parked")
+feed(.success(normal))
+for _ in 0..<30 { feed(.success(observation(Point(0.5,0.5),opening:3.74))) }
+check(session.prediction != nil && session.blinkCount == baselineCount,"sustained partially open gaze remains visible")
+for _ in 0..<6 { feed(.success(normal)) }
+session.toggleTemplate()
+check(!session.personalizedBlink && session.phase == .canvas,"disable template without losing session")
+for _ in 0..<12 { feed(.success(closed)) }
+check(session.blinkCount == baselineCount && session.prediction != nil,"geometry fallback ignores template")
+session.toggleTemplate()
+check(session.personalizedBlink,"template restored without retraining")
+for _ in 0..<10 { feed(.success(normal)) }
 let initialCount = session.blinkCount
 var leaked = 0
 for _ in 0..<60 {
@@ -193,6 +241,13 @@ for _ in 0..<60 {
     if session.prediction != nil { leaked += 1 }
 }
 check(leaked == 0,"no leaking predictions on any closed frame")
+check(session.marker(at:now) == nil,"marker hidden on sustained closure")
+for _ in 0..<4 {
+    feed(.success(normal))
+    feed(.success(closed))
+}
+check(session.marker(at:now) == nil && session.blinkCount == initialCount+1,
+      "unstable reopening stays hidden and counted once")
 check(session.prediction == nil && session.issue == Issue.blink.rawValue && session.blinkCount == initialCount+1,
       "eyes held shut for two seconds never generate new points")
 for _ in 0..<4 { feed(.success(normal)) }
@@ -206,7 +261,7 @@ feed(.success(observation(.zero,opening:4.7)))
 check(session.prediction == nil, "fast closing edge gated before full closure")
 for _ in 0..<6 { feed(.success(normal)) }
 feed(.failure(.multiple))
-check(session.prediction == nil,"hide for second face")
+check(session.prediction == nil && session.marker(at:now) == nil,"hide for second face")
 for _ in 0..<5 { feed(.success(normal)) }
 session.tick(now+0.16)
 check(session.prediction == nil,"watchdog hides stale marker")
@@ -286,4 +341,25 @@ session.confirm(at:now+0.01)
 for _ in 0..<23 { feed(.success(beyond)) }
 check(session.index == 1 && session.report?.hits == 0 && session.report?.errors.count == 1,
       "out-of-bounds validation advances as a miss")
+for fps in [15,30,60] {
+    let trial = Session(size:size)
+    trial.prepare()
+    trial.show(at:0)
+    var t = 0.0
+    for _ in 0..<(fps*2) {
+        t += 1.0/Double(fps)
+        trial.receive(.success(normal),time:t,now:t)
+    }
+    let old = trial.marker(at:t)!
+    let start = t + 1.0/Double(fps)
+    let narrow = observation(.zero,opening:1)
+    var correct = true
+    for _ in 0..<fps {
+        t += 1.0/Double(fps)
+        trial.receive(.success(narrow),time:t,now:t)
+        if t-start < Config.hold && trial.marker(at:t) != old { correct = false }
+        if t-start >= Config.hold && trial.marker(at:t) != nil { correct = false }
+    }
+    check(correct && trial.blinkCount == 1,"time-based closure at \(fps) FPS")
+}
 print("\(tests) checks passed")

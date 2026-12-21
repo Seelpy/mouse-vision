@@ -7,6 +7,13 @@ package struct Tracker {
     package private(set) var direction = "нет данных"
     package init() {}
 
+    // Exclude the interrupted interval from smoothing. Otherwise a single
+    // missing frame can amplify the first displacement after a short gap.
+    mutating func resume(at time: Double) {
+        guard last.isFinite, last < time else { return }
+        last = max(last,time-1.0/30)
+    }
+
     package mutating func update(_ point: Point, time: Double, diagonal d: Double) -> Point? {
         guard time.isFinite, time > last else { return nil }
         guard point.x.isFinite && point.y.isFinite else { self = Tracker(); return nil }

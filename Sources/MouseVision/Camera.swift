@@ -1,5 +1,6 @@
 import AVFoundation
 import Vision
+import CoreImage
 import GazeCore
 
 func clockTime() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
@@ -11,13 +12,26 @@ struct Frame {
 }
 
 private func extractEyes(_ buffer: CVPixelBuffer, size: Point) throws -> Observation {
-    let request = VNDetectFaceLandmarksRequest()
-    try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
-    guard let faces = request.results, let face = faces.first else { throw Issue.absent }
+    let source = CIImage(cvPixelBuffer:buffer)
+    let factor = min(1.0,640.0/size.x)
+    let overview = source.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
+    let search = VNDetectFaceRectanglesRequest()
+    try VNImageRequestHandler(ciImage:overview,orientation:.up).perform([search])
+    guard let faces = search.results, let found = faces.first else { throw Issue.absent }
     guard faces.count == 1 else { throw Issue.multiple }
-    guard let marks = face.landmarks else { throw Issue.eyes }
+    guard let crop = FaceCrop(face:found.boundingBox,frame:size) else { throw Issue.small }
+    let roi = source.cropped(to:crop.rect).transformed(by:
+        CGAffineTransform(translationX:-crop.rect.minX,y:-crop.rect.minY))
+    let request = VNDetectFaceLandmarksRequest()
+    request.inputFaceObservations = [
+        VNFaceObservation(requestRevision:found.requestRevision,boundingBox:crop.localFace,
+                          roll:found.roll,yaw:found.yaw,pitch:found.pitch)
+    ]
+    try VNImageRequestHandler(ciImage:roi,orientation:.up).perform([request])
+    guard let face = request.results?.first, let marks = face.landmarks else { throw Issue.eyes }
+    let fullBox = crop.global(face.boundingBox)
     func points(_ region: VNFaceLandmarkRegion2D?) -> [Point] {
-        (region?.normalizedPoints ?? []).map { pixel($0, box: face.boundingBox, frame: size) }
+        (region?.normalizedPoints ?? []).map { pixel($0, box: fullBox, frame: size) }
     }
     guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
           CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { throw Issue.stale }

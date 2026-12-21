@@ -5,11 +5,12 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.3.1"
+    package static let version = "0.4"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
-    package static let blink = 0.65, reopen = 0.76, maxShift = 0.22
+    package static let blink = 0.53, reopen = 0.63, maxShift = 0.22
+    package static let hold = 0.120, recovery = 0.065
     package static let scale = 0.85...1.15, angles = [10.0, 8, 8]
     package static let fixations = [Point(0.5, 0.5), Point(0.2, 0.2), Point(0.8, 0.8)]
     package static let lambdas = [0.0001, 0.001, 0.01, 0.1, 1]
@@ -159,8 +160,8 @@ package struct Posture {
 
     package mutating func reset() { ready = 0; eyelids.reset() }
 
-    package mutating func check(_ frame: Observation) -> Issue? {
-        if eyelids.blocks(frame,relative:frame.openings/opening) { ready = 0; return .blink }
+    package mutating func check(_ frame: Observation, recovering: Bool = false,
+                                useTemplate: Bool = true) -> Issue? {
         guard distance(frame.middle, reference) <= Config.maxShift*spacing,
               Config.scale.contains(frame.spacing/spacing) else { reset(); return .pose }
         for i in angles.indices {
@@ -170,6 +171,10 @@ package struct Posture {
                     return .angle
                 }
             }
+        }
+        if eyelids.suspect(frame, relative:frame.openings/opening,
+                           recovering:recovering, useTemplate:useTemplate) {
+            return .blink
         }
         ready = min(3, ready+1)
         return nil
