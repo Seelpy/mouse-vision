@@ -196,6 +196,10 @@ final class MouseRecording {
         print(result.metrics.summary,"·",result.mode.rawValue,"·",Int(result.lag*1000),"мс")
         print("Прогнозов",result.metrics.predicted,"из",result.metrics.count)
         print(result.metrics.icons)
+        if let nearest = result.metrics.nearestCell, let top = result.metrics.topNine {
+            print("Сетка 10 × 10   ·   Ячейка курсора первая",nearest,"из",result.metrics.count,
+                  "·   В девятке",top,"из",result.metrics.count,"·   Второй шаг не оценён")
+        }
         if args.contains("--require-99") { return result.metrics.meetsGoal ? 0 : 3 }
         if args.contains("--evaluate") { return 0 }
         let file = baseline(folder,vision:vision)

@@ -69,6 +69,9 @@ package struct MouseMetrics: Codable {
     package let count: Int, predicted: Int, medianError: Double, p90: Double
     // Optional for pre-0.6 baseline files. Missing predictions count as misses.
     package let iconHits: Int?
+    // Approximate intent by assigning the moving cursor to its nearest
+    // cell. This is coverage only, never a successful icon selection.
+    package let nearestCell: Int?, topNine: Int?
     package var meetsGoal: Bool { count > 0 && (iconHits ?? 0)*100 >= count*99 }
     package var icons: String {
         guard let hits = iconHits, count > 0 else { return "Нет замера 24 × 24 pt" }
@@ -174,6 +177,8 @@ package enum MouseCalibration {
         // Score the actual displayed estimate against the current pointer,
         // including tracking delay. Never give the held-out cursor to Session.
         let session = Session(size:size)
+        let icons = ChoiceTrial(size:size).icons
+        var nearest = 0, included = 0
         var errors = [Double](), hits = 0
         for i in test.indices {
             let row = test[i]
@@ -183,13 +188,18 @@ package enum MouseCalibration {
             session.receive(row.value,time:row.time,now:row.time)
             session.tick(row.time)
             if let p = session.prediction?.1 {
+                let ranked = ChoiceTrial.nearest(p,in:icons)
+                let reference = ChoiceTrial.nearest(row.cursor*size,in:icons)[0]
+                if ranked.first == reference { nearest += 1 }
+                if ranked.prefix(9).contains(reference) { included += 1 }
                 errors.append(distance(p,row.cursor*size)/length(size))
                 if IconTrial.hit(p,target:row.cursor*size,size:size) { hits += 1 }
             }
         }
         guard errors.count >= 10 else { return nil }
         let stats = MouseMetrics(count:test.count,predicted:errors.count,
-                                 medianError:median(errors),p90:quantile(errors,0.9),iconHits:hits)
+                                 medianError:median(errors),p90:quantile(errors,0.9),iconHits:hits,
+                                 nearestCell:nearest,topNine:included)
         return MouseFit(model:model,posture:calibrated,metrics:stats,lag:lag)
     }
 }

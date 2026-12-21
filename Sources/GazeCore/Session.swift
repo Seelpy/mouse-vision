@@ -71,6 +71,10 @@ package final class Session {
     private var sets: [Mode:[Fixation]] = Dictionary(uniqueKeysWithValues:Mode.allCases.map { ($0,[Fixation]()) })
     private var groups = [[(Double,Point)]]()
     private var sampler = Sampler()
+    var focusMap: FocusMap?
+    package var focused: Bool { focusMap != nil }
+    private var unadjusted: (Double,Point)?
+    package var basePrediction: (Double,Point)? { prediction == nil ? nil : unadjusted }
     package var testingIcons = false
     private var missingSince: Double?
 
@@ -141,6 +145,7 @@ package final class Session {
     package func fittingMouse() { move(.mouseFit) }
 
     func installMouseModel(_ newModel: Model, posture newPose: Posture) {
+        focusMap = nil
         model = newModel
         posture = newPose
         delta = .zero
@@ -166,6 +171,7 @@ package final class Session {
 
     package func correct() {
         guard model != nil else { return }
+        focusMap = nil
         correctionNotice = ""
         groups = [[]]
         move(.correct, Config.fixations)
@@ -315,7 +321,8 @@ package final class Session {
 
     private func filter(_ raw: Point, time: Double) {
         if let p = tracker.update(raw,time:time,diagonal:length(size),moving:model?.moving == true) {
-            prediction = (time,p)
+            unadjusted = (time,p)
+            prediction = (time,phase == .canvas ? (focusMap?.map(p) ?? p) : p)
         } else { prediction = nil }
     }
 

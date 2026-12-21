@@ -53,7 +53,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func stop() {
-        view.icons = nil
+        view.closeTests()
         view.recording?.path.end()
         generation += 1
         training?.cancel()
@@ -307,19 +307,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func key(_ code: UInt16) {
-        if session.phase == .canvas {
-            if code == 34 && (view.icons == nil || view.icons?.target == nil) {
-                view.icons = IconTrial(size:size)
-                view.needsDisplay = true
-                return
-            }
-            if view.icons != nil && code != 49 {
-                if code == 53 { view.icons = nil }
-                else if code == 36 || code == 76 { view.icons?.confirm(session.prediction,now:clockTime()) }
-                view.needsDisplay = true
-                return
-            }
-        }
+        if session.phase == .canvas && view.testKey(code,now:clockTime()) { return }
         switch code {
         case 36, 76:
             if session.phase == .start { begin() }

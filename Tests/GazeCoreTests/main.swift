@@ -511,4 +511,99 @@ var staleTrial = IconTrial(size:size)
 staleTrial.paint(at:1)
 staleTrial.confirm((1.1,staleTrial.target!),now:1.6)
 check(staleTrial.missing == 1 && staleTrial.hits == 0,"ignore stale coordinates even at target")
+func fixation(_ trial: inout ChoiceTrial, gaze: Point, start: Double) {
+    trial.paint(nil,now:start)
+    for i in 0...6 {
+        let t = start+0.35+0.05*Double(i)
+        trial.paint((t,gaze),now:t)
+    }
+    trial.confirm(now:start+0.66)
+}
+var choice = ChoiceTrial(size:size)
+choice.confirm(now:0)
+check(choice.attempts == 0,"no implicit selection before presentation")
+for i in 0..<100 {
+    let time = Double(i)*2
+    let goal = choice.target!
+    let p = choice.icons[goal]
+    if i == 0 {
+        choice.paint(nil,now:time)
+        for j in 1...8 { choice.paint((time+0.55,p),now:time+0.55+Double(j)*0.01) }
+        choice.confirm(now:time+0.66)
+        check(choice.missing == 1 && choice.attempts == 1,"repeated refresh is not a fixation")
+        continue
+    }
+    let off = p.x < size.x/2 ? 20.0 : -20.0
+    fixation(&choice,gaze:p+Point(off,0),start:time)
+    guard let j = choice.candidates.firstIndex(of:goal) else { fatalError("near icon excluded") }
+    choice.confirm(now:time+0.68)
+    precondition(choice.refining)
+    fixation(&choice,gaze:choice.tiles[j],start:time+1)
+}
+check(choice.assisted == 99 && choice.direct == 0 && choice.attempts == 100 && choice.target == nil,
+      "assisted selection is scored separately from the 24 pt square")
+var absent = ChoiceTrial(size:size)
+let other = absent.icons[99-absent.target!]
+let far = absent.icons[absent.target!].x < size.x/2 ? Point(size.x-1,other.y) : Point(1,other.y)
+fixation(&absent,gaze:far,start:0)
+check(!absent.candidates.contains(absent.target!) && absent.excluded == 1,"no answer injection")
+fixation(&absent,gaze:absent.tiles[0],start:1)
+check(absent.assisted == 0 && absent.attempts == 1,"excluded target counts as a miss")
+var wrong = ChoiceTrial(size:size)
+fixation(&wrong,gaze:wrong.icons[wrong.target!],start:0)
+let wrongIndex = wrong.candidates.firstIndex { $0 != wrong.target! }!
+fixation(&wrong,gaze:wrong.tiles[wrongIndex],start:1)
+check(wrong.direct == 1 && wrong.assisted == 0,"wrong second choice never gets credit")
+var skipped = ChoiceTrial(size:size)
+skipped.paint(nil,now:0)
+skipped.confirm(now:0.7,skip:true)
+check(skipped.attempts == 1 && skipped.assisted == 0,"skipping cannot raise the score")
+
+for drift in [true,false] {
+    var focus = FocusTrial(size:size)
+    let session = Session(size:size)
+    for i in 0..<25 {
+        let t = Double(i)
+        let bias = i < 16 || drift ? Point(80,40) : .zero
+        let gaze = focus.target!+bias
+        focus.paint(nil,now:t)
+        for j in 0...6 {
+            let time = t+0.35+Double(j)*0.05
+            focus.paint((time,gaze),now:time)
+        }
+        focus.confirm(in:session,now:t+0.66)
+        if i < 24 { precondition(!session.focused) }
+    }
+    check(focus.target == nil && focus.result?.accepted == drift && session.focused == drift,
+          "install only when separate targets improve, consistent bias: \(drift)")
+}
+var interrupted = FocusTrial(size:size)
+interrupted.paint(nil,now:0)
+for i in 1...10 {
+    let t = 0.3+Double(i)*0.04
+    interrupted.paint((t,size/2),now:t)
+}
+check(interrupted.ready(at:0.71) && !interrupted.ready(at:1),"stale calibration sample expires")
+interrupted.paint(nil,now:0.72)
+check(!interrupted.ready(at:0.72),"blink clears the fixation")
+var paged = ChoiceTrial(size:size)
+let corner = paged.icons[paged.target!].x < size.x/2 ? Point(size.x-1,10) : Point(1,10)
+fixation(&paged,gaze:corner,start:0)
+let allPages = (0..<paged.pages).flatMap { _ -> [Int] in
+    defer { paged.nextPage() }
+    return paged.candidates
+}
+check(allPages.sorted() == Array(0..<100) && paged.page == 0,"all targets reachable, no duplicates")
+while !paged.candidates.contains(paged.target!) { paged.nextPage() }
+paged.confirm(now:1)
+check(paged.attempts == 0,"page change requires new observations")
+let tile = paged.tiles[paged.candidates.firstIndex(of:paged.target!)!]
+fixation(&paged,gaze:tile,start:2)
+check(paged.assisted == 1 && paged.firstPageHits == 0 && paged.excluded == 1,
+      "later page is not credited to the first nine")
+var lastPage = ChoiceTrial(size:size)
+fixation(&lastPage,gaze:size/2,start:0)
+for _ in 1..<lastPage.pages { lastPage.nextPage() }
+fixation(&lastPage,gaze:lastPage.tiles[8],start:1)
+check(lastPage.attempts == 1 && lastPage.assisted == 0,"empty tile counts as a miss")
 print("\(tests) checks passed")

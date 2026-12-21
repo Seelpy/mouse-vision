@@ -94,6 +94,39 @@ for i in 1...8 {
     session.receive(.success(eyes(Point(0.5,0.5))),time:Double(i)/30,now:Double(i)/30)
 }
 precondition(session.phase == .canvas && distance(session.prediction!.1,size/2) < 50)
+if let canvas {
+    precondition(canvas.testKey(40,now:1) && session.testingIcons)
+    for i in 0..<25 {
+        let start = Double(i)+1
+        let p = canvas.focus!.target!
+        canvas.focus?.paint(nil,now:start)
+        for j in 1...25 {
+            let time = start+Double(j)/30
+            session.receive(.success(eyes((p+Point(36,16))/size)),time:time,now:time)
+            canvas.focus?.paint(session.basePrediction,now:time)
+        }
+        precondition(canvas.testKey(36,now:start+0.84) && canvas.focus!.count == i+1)
+    }
+    precondition(canvas.focus?.result != nil && session.focused)
+    precondition(canvas.testKey(6,now:27) && canvas.focus == nil)
+    for step in 0...1 {
+        let start = Double(step)+27
+        let trial = canvas.choice!
+        let id = trial.target!
+        let p = step == 0 ? trial.icons[id] : trial.tiles[trial.candidates.firstIndex(of:id)!]
+        canvas.choice?.paint(nil,now:start)
+        for j in 1...25 {
+            let time = start+Double(j)/30
+            session.receive(.success(eyes((p+Point(36,16))/size)),time:time,now:time)
+            canvas.choice?.paint(session.prediction,now:time)
+        }
+        precondition(canvas.testKey(36,now:start+0.84))
+    }
+    precondition(canvas.choice!.attempts == 1 && canvas.choice!.assisted == 1)
+    precondition(canvas.testKey(53,now:30) && !session.testingIcons)
+    precondition(recording.saved == 480)
+    print("PASS  K → 25 stationary targets → Z → two confirmations → Esc, recorder inactive")
+}
 let baseline = MouseRecording.baseline(recording.folder,vision:false)
 try Data(#"{"count":1,"predicted":1,"medianError":0,"p90":0}"#.utf8).write(to:baseline)
 let regression = try MouseRecording.runReplay(args)
