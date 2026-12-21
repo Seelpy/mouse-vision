@@ -164,7 +164,8 @@ feed(.success(normal))
 check(session.phase == .train && session.index == 1 && session.target == second,"resume same target and keep confirmations")
 let movingA = observation(Point(0.06,0.06)), movingB = observation(Point(0.94,0.94))
 for i in 0..<42 { feed(.success(i%2 == 0 ? movingA : movingB)) }
-check(!session.ready && !session.issue.isEmpty,"unstable signal blocks confirmation")
+check(!session.ready && session.canConfirm && !session.issue.isEmpty,
+      "unstable signal warns but allows a deliberate Enter when data is sufficient")
 var previewSeen = false, correctionSeen = false, validationSeen = false
 var cache: [Point:Observation] = [:]
 for _ in 0..<1800 {
@@ -240,4 +241,49 @@ for skip in [true,false] {
     check(!candidate.personalizedBlink && candidate.phase == .train,
           skip ? "skip optional blink setup" : "reject indistinguishable closed template")
 }
+// End-to-end regression: a user can label a fixation even when the preview
+// is outside. No off-screen estimate is reinterpreted as a successful hit.
+let edgeSession = Session(size:size)
+var edgeClock = 0.0
+func showEdge(_ frame: Observation, count: Int) {
+    for _ in 0..<count {
+        edgeClock += 1/30
+        edgeSession.show(at:edgeClock)
+        edgeSession.receive(.success(frame),time:edgeClock,now:edgeClock)
+        edgeSession.tick(edgeClock)
+    }
+}
+edgeSession.prepare()
+showEdge(normal,count:55)
+edgeSession.confirm(at:edgeClock)
+edgeSession.beginTraining()
+let beyond = observation(Point(1.18,0.5))
+showEdge(beyond,count:5)
+edgeSession.confirm(at:edgeClock)
+check(!edgeSession.feedback.isEmpty && edgeSession.index == 0,"early Enter explains wait")
+showEdge(beyond,count:51)
+check(edgeSession.prediction!.1.x < 0 && edgeSession.canConfirm,"out-of-bounds preview is confirmable")
+edgeSession.confirm(at:edgeClock)
+check(edgeSession.index == 1 && edgeSession.phase == .train,"Enter advances with preview outside")
+for i in 0..<55 { showEdge(i%2 == 0 ? movingA : movingB,count:1) }
+edgeSession.confirm(at:edgeClock)
+check(edgeSession.index == 2,"noisy confirmation advances with usable samples")
+showEdge(normal,count:55)
+showEdge(closed,count:1)
+edgeSession.receive(.failure(.absent),time:edgeClock+0.01,now:edgeClock+0.01)
+edgeSession.confirm(at:edgeClock+0.01)
+check(edgeSession.index == 2 && !edgeSession.canConfirm,"cannot submit absent face")
+session.correct()
+let priorDelta = session.delta
+for _ in 0..<55 { feed(.success(beyond)) }
+check(session.prediction!.1.x > size.x && session.canConfirm,"off-screen center correction accepts Enter")
+session.confirm(at:now+0.01)
+check(session.phase == .canvas && session.delta == priorDelta && !session.correctionNotice.isEmpty,
+      "reject excessive correction without trapping user")
+session.validate()
+for _ in 0..<50 { feed(.success(beyond)) }
+session.confirm(at:now+0.01)
+for _ in 0..<23 { feed(.success(beyond)) }
+check(session.index == 1 && session.report?.hits == 0 && session.report?.errors.count == 1,
+      "out-of-bounds validation advances as a miss")
 print("\(tests) checks passed")

@@ -155,9 +155,16 @@ final class Canvas: NSView {
         }
         if measuring { prompt = "Измеряем точность. Удерживайте взгляд" }
         if !session.issue.isEmpty { prompt = session.issue }
+        if session.ready && outside { prompt = "Смотрите на синюю точку и нажмите Enter. Прогноз может быть за краем" }
+        if now < session.feedbackUntil && !session.canConfirm && !measuring && session.issue.isEmpty {
+            prompt = session.feedback
+        }
         text(prompt,side+25,16,session.ready ? green : ink,.semibold)
         var caption = tracking == nil ? "Ждём сигнал" : session.estimate
-        if outside { caption += " за краем" }
+        if outside { caption = "Прогноз за краем" }
+        if session.phase == .validate && !session.correctionNotice.isEmpty {
+            caption = "Без новой поправки"
+        }
         let extra = session.phase == .correct ? "     S  Пропустить поправку" : ""
         let legend = showPreview ? "Оранжевый круг — взгляд    ·    \(caption)     V  Скрыть" : "V  Показать оценку взгляда"
         let mode = session.personalizedBlink ? "Учтён образец век" : "По раскрытию век"
@@ -173,9 +180,28 @@ final class Canvas: NSView {
             (session.ready ? green : blue).setStroke()
             path.stroke()
         }
-        if showPreview, let gaze = tracking, !outside {
-            dot(gaze, 9, amber.withAlphaComponent(0.13), amber)
-            dot(gaze, 7.5, .clear, amber.withAlphaComponent(0.65))
+        if showPreview, let gaze = tracking {
+            if outside {
+                // A directional chevron is purely visual. Keep the unbounded
+                // point in the model, the error metrics and the training data.
+                let middle = session.size/2
+                let v = gaze-middle
+                let tip = middle + v / (abs(v / (middle-Point(12,12)))).max()
+                let axis = normalize(v)
+                let wing = Point(-axis.y,axis.x)*6
+                let base = tip-axis*10
+                let arrow = NSBezierPath()
+                arrow.move(to:NSPoint(x:(base+wing).x,y:(base+wing).y))
+                arrow.line(to:NSPoint(x:tip.x,y:tip.y))
+                arrow.line(to:NSPoint(x:(base-wing).x,y:(base-wing).y))
+                arrow.lineWidth = 3
+                arrow.lineCapStyle = .round
+                amber.setStroke()
+                arrow.stroke()
+            } else {
+                dot(gaze, 9, amber.withAlphaComponent(0.13), amber)
+                dot(gaze, 7.5, .clear, amber.withAlphaComponent(0.65))
+            }
         }
         dot(p, 3.5, blue)
         session.show(at: clockTime())
@@ -208,6 +234,7 @@ final class Canvas: NSView {
 
     private func drawGaze(_ now: Double) {
         var status = session.issue
+        if status.isEmpty && now < session.feedbackUntil { status = session.feedback }
         if let (time,p) = session.prediction, now-time <= Config.maxAge {
             if p.min() >= 0 && (session.size-p).min() > 0 {
                 dot(p, session.radius, blue.withAlphaComponent(0.14), blue.withAlphaComponent(0.55))

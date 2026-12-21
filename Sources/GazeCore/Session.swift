@@ -35,6 +35,20 @@ package final class Session {
     private var inBlink = false
     package private(set) var progress = 0.0
     package private(set) var ready = false
+    package private(set) var feedback = ""
+    package private(set) var feedbackUntil = 0.0
+    package private(set) var correctionNotice = ""
+    package var canConfirm: Bool {
+        guard phase.timed, start != nil, measuring == nil else { return false }
+        // Stability guides the user. Only valid camera data is required for a
+        // manual label. Off-screen coordinates must never veto a confirmation.
+        return ready || (progress >= 1 && [.prepare,.train,.correct].contains(phase))
+    }
+
+    private func explain(_ text: String, at now: Double) {
+        feedback = text
+        feedbackUntil = now+1.25
+    }
     package private(set) var estimate = ""
     package private(set) var measuring: Double?
     private var pending = Window()
@@ -54,6 +68,8 @@ package final class Session {
 
     private func resetTarget() {
         start = nil
+        feedback = ""
+        feedbackUntil = 0
         sampler = Sampler()
         clearPending()
         measuring = nil
@@ -111,6 +127,7 @@ package final class Session {
 
     package func correct() {
         guard model != nil else { return }
+        correctionNotice = ""
         groups = [[]]
         move(.correct, Config.fixations)
     }
@@ -215,24 +232,12 @@ package final class Session {
         }
         pending.add(frame,time:time,duration:Config.collect)
         updateProgress(duration:Config.collect, count:10)
-        if ready && phase == .correct {
-            let raw = correctionPoints().map { $0.1 }
-            guard !raw.isEmpty else { return reject(.pupil,now:now) }
-            let m = center(raw)
-            if quantile(raw.map { distance($0,m) },0.9) > 0.04*length(size) {
-                ready = false
-                issue = "Большой разброс. Удерживайте взгляд на синей точке"
-            } else if index == 0 && distance(m,size/2) > 0.08*length(size) {
-                ready = false
-                issue = "Сдвиг слишком большой. Вернитесь в исходную позу или нажмите S"
-            }
-        }
     }
 
     private func updateProgress(duration: Double, count: Int) {
         progress = pending.progress(duration:duration,count:count)
         ready = progress >= 1 && pending.stable
-        if progress >= 1 && !ready { issue = "Взгляд движется. Задержите его на синей точке" }
+        if progress >= 1 && !ready { issue = "Сигнал нестабилен. Если смотрите на цель, нажмите Enter" }
     }
 
     private func showPrediction(_ frame: Observation, time: Double) {
@@ -269,13 +274,24 @@ package final class Session {
             beginTraining()
             return
         }
-        guard phase.timed, start != nil, measuring == nil, ready,
-              let frameTime, now-frameTime <= Config.maxAge else { return }
+        guard phase.timed, start != nil, measuring == nil else { return }
+        guard let frameTime, now-frameTime <= Config.maxAge else {
+            explain("Enter не принят. Ждём новый кадр камеры",at:now)
+            return
+        }
+        guard canConfirm else {
+            let reason = issue.isEmpty ? "Дождитесь заполнения кольца и нажмите Enter" : issue
+            explain(reason,at:now)
+            return
+        }
         switch phase {
         case .prepare:
             let neutral = pending.frames.map { $0.1 }
             if model != nil { correct(); return }
-            guard let fresh = Posture(neutral) else { return }
+            guard let fresh = Posture(neutral) else {
+                explain("Откройте глаза и снова нажмите Enter",at:now)
+                return
+            }
             posture = fresh
             preview = Preview(neutral)
             move(.eyelids,[Point(0.5,0.5)])
@@ -288,7 +304,7 @@ package final class Session {
             }
             guard !retained.isEmpty else {
                 clearPending()
-                issue = "Недостаточно кадров. Удерживайте взгляд на цели"
+                explain("Мало пригодных кадров. Посмотрите на цель и повторите Enter",at:now)
                 return
             }
             posture?.eyelids.addOpen(pending.frames.map { $0.1 })
@@ -303,7 +319,19 @@ package final class Session {
                 resetTarget()
             }
         case .correct:
-            groups[index] = correctionPoints()
+            let group = correctionPoints()
+            let points = group.map { $0.1 }
+            guard !points.isEmpty else {
+                explain("Нет данных для поправки. Нажмите S для пропуска", at:now)
+                return
+            }
+            let m = center(points)
+            let noisy = quantile(points.map { distance($0,m) },0.9) > 0.04*length(size)
+            if noisy || (index == 0 && distance(m,size/2) > 0.08*length(size)) {
+                discardCorrection()
+                return
+            }
+            groups[index] = group
             finishCorrection()
         case .validate:
             measuring = now
@@ -325,6 +353,11 @@ package final class Session {
         apply(.zero)
     }
 
+    private func discardCorrection() {
+        correctionNotice = "Поправка ненадёжна. Сохранили прежнюю настройку"
+        apply(delta)
+    }
+
     private func finishCorrection() {
         if index+1 < targets.count {
             groups.append([])
@@ -333,10 +366,7 @@ package final class Session {
             return
         }
         guard let offset = correction(groups, size:size) else {
-            groups = [[]]
-            index = 0
-            resetTarget()
-            issue = "Слишком большой сдвиг. Повторите или нажмите S"
+            discardCorrection()
             return
         }
         apply(offset)
@@ -350,6 +380,10 @@ package final class Session {
         groups.removeAll()
         if changed || report == nil { validate() }
         else { canvas() }
+        if !correctionNotice.isEmpty {
+            explain(correctionNotice,at:frameTime ?? 0)
+            feedbackUntil += 1.5
+        }
     }
 
     package func tick(_ now: Double) {
