@@ -11,6 +11,18 @@ package struct Fixation {
     let frames: [[Double]]
     let row: [Double]
 
+    // Mouse calibration gives many correlated frames near the same point.
+    // Pool within a small tile so lingering does not dominate the fit.
+    init?(moving: [(Point,Observation)], mode: Mode) {
+        let samples: [(Point,[Double])] = moving.compactMap { p, o in
+            o.features[mode].map { (p,$0) }
+        }
+        guard samples.count >= 3 else { return nil }
+        target = center(samples.map { $0.0 })
+        frames = samples.map { $0.1 }
+        row = representative(frames)
+    }
+
     package init?(_ target: Point, samples: [(Double, [Double])]) {
         guard samples.count >= 10, samples.last!.0 - samples[0].0 >= 0.45,
               let count = samples.first?.1.count, count > 0,
@@ -98,7 +110,7 @@ package struct Ridge {
 
 package struct Model {
     package let mode: Mode, lambda: Double, fit: Ridge, size: Point
-    private let residuals: [[Point]]
+    let residuals: [[Point]]
 
     private func errors(_ delta: Point) -> [Double] {
         residuals.map { values in median(values.map { length($0 + delta) }) }

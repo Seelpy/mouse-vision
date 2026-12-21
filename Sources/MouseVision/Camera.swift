@@ -9,9 +9,69 @@ struct Frame {
     let time: Double
     let size: Point
     let value: Result<Observation, Issue>
+    let patch: FacePatch?
 }
 
-private func extractEyes(_ buffer: CVPixelBuffer, size: Point) throws -> Observation {
+struct FaceInfo: Codable {
+    let box: CGRect
+    let size: Point
+    let revision: Int
+    let roll: Double?, yaw: Double?, pitch: Double?
+}
+
+struct FacePatch {
+    let info: FaceInfo
+    let buffer: CVPixelBuffer
+    let image: CIImage
+    static let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+
+    // Copy only the crop. CVPixelBuffer rows start at the top; Vision's
+    // rectangle starts at the bottom. No graphics device is needed to encode.
+    func croppedImage() -> CGImage? {
+        guard let crop = FaceCrop(face:info.box,frame:info.size),
+              CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(buffer,.readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer,.readOnly) }
+        let width = Int(crop.rect.width), height = Int(crop.rect.height)
+        let x = Int(crop.rect.minX), y = Int(info.size.y-crop.rect.maxY)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard x >= 0, y >= 0, x+width <= CVPixelBufferGetWidth(buffer),
+              y+height <= CVPixelBufferGetHeight(buffer), let src = CVPixelBufferGetBaseAddress(buffer),
+              let ctx = CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:4*width,
+                                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:Self.bitmapInfo),
+              let dst = ctx.data else { return nil }
+        for i in 0..<height {
+            memcpy(dst.advanced(by:i*4*width),src.advanced(by:(y+i)*stride+4*x),width*4)
+        }
+        return ctx.makeImage()
+    }
+
+    static func replay(info: FaceInfo, jpeg: Data) throws -> Observation {
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData,nil),
+              let cg = CGImageSourceCreateImageAtIndex(src,0,nil),
+              let crop = FaceCrop(face:info.box,frame:info.size),
+              crop.rect.width == CGFloat(cg.width), crop.rect.height == CGFloat(cg.height)
+            else { throw RecordingError.invalid }
+        var pixelBuffer: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil,cg.width,cg.height,kCVPixelFormatType_32BGRA,nil,&pixelBuffer) == kCVReturnSuccess,
+              let buffer = pixelBuffer, CVPixelBufferLockBaseAddress(buffer,[]) == kCVReturnSuccess else { throw Issue.stale }
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(buffer,[]) }
+            guard let ctx = CGContext(data:CVPixelBufferGetBaseAddress(buffer),width:cg.width,height:cg.height,
+                                      bitsPerComponent:8,bytesPerRow:CVPixelBufferGetBytesPerRow(buffer),
+                                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:bitmapInfo) else { throw Issue.stale }
+            ctx.draw(cg,in:CGRect(origin:.zero,size:crop.rect.size))
+        }
+        let patch = FacePatch(info:info,buffer:buffer,image:CIImage(cvPixelBuffer:buffer))
+        return try patch.measure(buffer,crop:crop,origin:Point(crop.rect.minX,info.size.y-crop.rect.maxY))
+    }
+
+    func measure(_ buffer: CVPixelBuffer, crop: FaceCrop, origin: Point) throws -> Observation {
+        try extractLandmarks(buffer, size:info.size, patch:self, crop:crop, origin:origin)
+    }
+}
+
+private func extractEyes(_ buffer: CVPixelBuffer, size: Point, patch: inout FacePatch?) throws -> Observation {
     let source = CIImage(cvPixelBuffer:buffer)
     let factor = min(1.0,640.0/size.x)
     let overview = source.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
@@ -22,12 +82,23 @@ private func extractEyes(_ buffer: CVPixelBuffer, size: Point) throws -> Observa
     guard let crop = FaceCrop(face:found.boundingBox,frame:size) else { throw Issue.small }
     let roi = source.cropped(to:crop.rect).transformed(by:
         CGAffineTransform(translationX:-crop.rect.minX,y:-crop.rect.minY))
+    let info = FaceInfo(box:found.boundingBox,size:size,revision:found.requestRevision,
+                        roll:found.roll?.doubleValue,yaw:found.yaw?.doubleValue,pitch:found.pitch?.doubleValue)
+    let facePatch = FacePatch(info:info,buffer:buffer,image:roi)
+    patch = facePatch
+    return try facePatch.measure(buffer,crop:crop,origin:.zero)
+}
+
+private func extractLandmarks(_ buffer: CVPixelBuffer, size: Point, patch: FacePatch,
+                              crop: FaceCrop, origin: Point) throws -> Observation {
+    let info = patch.info
     let request = VNDetectFaceLandmarksRequest()
     request.inputFaceObservations = [
-        VNFaceObservation(requestRevision:found.requestRevision,boundingBox:crop.localFace,
-                          roll:found.roll,yaw:found.yaw,pitch:found.pitch)
+        VNFaceObservation(requestRevision:info.revision,boundingBox:crop.localFace,
+                          roll:info.roll.map(NSNumber.init(value:)),yaw:info.yaw.map(NSNumber.init(value:)),
+                          pitch:info.pitch.map(NSNumber.init(value:)))
     ]
-    try VNImageRequestHandler(ciImage:roi,orientation:.up).perform([request])
+    try VNImageRequestHandler(ciImage:patch.image,orientation:.up).perform([request])
     guard let face = request.results?.first, let marks = face.landmarks else { throw Issue.eyes }
     let fullBox = crop.global(face.boundingBox)
     func points(_ region: VNFaceLandmarkRegion2D?) -> [Point] {
@@ -39,8 +110,10 @@ private func extractEyes(_ buffer: CVPixelBuffer, size: Point) throws -> Observa
     guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self)
     else { throw Issue.stale }
     let stride = CVPixelBufferGetBytesPerRow(buffer)
-    func luminance(_ p: Point) -> Double? {
-        guard p.x >= 0, p.y >= 0, p.x < size.x-1, p.y < size.y-1 else { return nil }
+    let local = Point(Double(CVPixelBufferGetWidth(buffer)),Double(CVPixelBufferGetHeight(buffer)))
+    func luminance(_ global: Point) -> Double? {
+        let p = global-origin
+        guard p.x >= 0, p.y >= 0, p.x < local.x-1, p.y < local.y-1 else { return nil }
         let x = Int(p.x), y = Int(p.y), index = y*stride + 4*x
         let dx = p.x-Double(x), dy = p.y-Double(y)
         func gray(_ i: Int) -> Double {
@@ -139,9 +212,10 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let host = CMClockGetHostTimeClock()
         let time = CMSyncConvertTime(pts, from: session.synchronizationClock ?? host, to: host).seconds
         let result: Result<Observation,Issue>
-        do { result = .success(try extractEyes(buffer, size: size)) }
+        var patch: FacePatch?
+        do { result = .success(try extractEyes(buffer, size:size, patch:&patch)) }
         catch { result = .failure(error as? Issue ?? .eyes) }
-        let frame = Frame(time: time, size: size, value: result)
+        let frame = Frame(time: time, size: size, value: result, patch:patch)
         DispatchQueue.main.async { sink(frame) }
     }
 }

@@ -34,7 +34,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let rect = (screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x:0,y:0,width:960,height:600)
         window = NSWindow(contentRect: NSWindow.contentRect(forFrameRect: rect, styleMask: style),
                           styleMask: style, backing: .buffered, defer: false)
-        window.title = "Mouse Vision  ·  0.4"
+        window.title = "Mouse Vision  ·  \(Config.version)"
         window.contentMinSize = NSSize(width:800,height:500)
         window.backgroundColor = .white
         window.isReleasedWhenClosed = false
@@ -53,6 +53,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func stop() {
+        view.recording?.path.end()
         generation += 1
         training?.cancel()
         training = nil
@@ -65,6 +66,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         format = nil
         openSettings = false
         view.diagnostic = false
+        view.recording = nil
         view.session = Session(size: size)
         view.session.fitRequest = { [weak self] data in self?.fit(data) }
         displayed = nil
@@ -84,8 +86,44 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func begin(resume: Bool = false) {
+    private func startMouse() {
+        if session.phase == .start {
+            begin(mouse:true)
+        } else if session.phase == .canvas {
+            view.recording = MouseRecording(size:size)
+            session.startMouse()
+            update()
+        }
+    }
+
+    private func finishMouse() {
+        guard let recording = view.recording, session.phase == .mouse else { return }
+        recording.path.end()
+        guard recording.progress.duration >= 20, recording.progress.cells.count >= 7 else {
+            recording.note = "Соберите хотя бы 20 секунд и 7 зон, затем нажмите Enter"
+            return
+        }
+        session.fittingMouse()
+        update()
+        let token = generation
+        recording.finish { [weak self] result in
+            guard let self, self.generation == token, self.session.phase == .mouseFit else { return }
+            switch result {
+            case .success(let fit):
+                self.session.applyMouse(fit)
+                self.view.recording = nil
+                self.view.diagnostic = true
+            case .failure(let error):
+                self.session.startMouse()
+                recording.note = error.localizedDescription
+            }
+            self.update()
+        }
+    }
+
+    private func begin(resume: Bool = false, mouse: Bool = false) {
         if !resume { reset() }
+        if mouse { view.recording = MouseRecording(size:size) }
         guard let screen, screen == window.screen else {
             session.fail("Перенесите окно на встроенный дисплей MacBook.")
             update()
@@ -121,7 +159,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.session.fail("Изменился формат камеры. Начните калибровку заново.")
             } else {
                 self.format = frame.size
-                self.session.receive(frame.value, time:frame.time, now:clockTime())
+                if self.session.phase == .mouse {
+                    if NSEvent.pressedMouseButtons & 2 == 0 { self.view.recording?.path.end() }
+                    self.view.recording?.capture(frame)
+                } else {
+                    self.session.receive(frame.value,time:frame.time,now:clockTime())
+                    if self.view.recording != nil && self.session.phase == .prepare { self.session.startMouse() }
+                }
             }
             self.update()
         }, failed: { [weak self] reason in
@@ -138,7 +182,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             session.fail("Нет ответа от камеры. Закройте другие программы с видео и повторите.")
         } else { session.tick(now) }
         update()
-        if session.phase.timed || session.phase == .canvas { view.needsDisplay = true }
+        if session.phase.timed || session.phase == .canvas || session.phase == .mouse { view.needsDisplay = true }
     }
 
     private func paint(_ stamp: Double, _ now: Double) {
@@ -155,12 +199,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard session.phase != displayed else { return }
         displayed = session.phase
         requested = 0
-        let retry = { [unowned self] in self.begin() }
+        let retryMouse = session.phase == .failure && view.recording != nil
+        let retry = { [unowned self] in self.begin(mouse:retryMouse) }
         let cancel = { [unowned self] in self.reset() }
         switch session.phase {
-        case .start: view.actions([("Начать",retry)])
+        case .start: view.actions([("Калибровка мышью  ·  M",{ [unowned self] in self.startMouse() }),
+                                  ("По мишеням  ·  Enter",retry)])
+        case .mouse,.mouseFit: view.actions([])
         case .paused:
             view.hint = "Камера выключена. После продолжения снова посмотрите на мишень."
+            if view.recording != nil { view.hint = "Камера выключена. Уже записанные кадры сохранены." }
             view.actions([("Продолжить",{ [unowned self] in self.begin(resume:true) }),("Завершить",cancel)])
         case .failure:
             stop()
@@ -201,7 +249,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         switch code {
         case 36, 76:
             if session.phase == .start { begin() }
+            else if session.phase == .mouse { finishMouse() }
             else { session.confirm(at:clockTime()); update() }
+        case 46: startMouse()
+        case 3 where session.phase == .canvas || session.phase == .mouse || session.phase == .start:
+            if FileManager.default.fileExists(atPath:MouseRecording.root.path) {
+                NSWorkspace.shared.open(MouseRecording.root)
+            }
         case 11 where session.phase == .canvas || session.phase.timed:
             session.toggleTemplate()
         case 9 where session.phase.timed: view.showPreview.toggle()
@@ -236,6 +290,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) { timer?.invalidate(); stop() }
 }
 
+if CommandLine.arguments.contains("--replay") {
+    do { exit(try MouseRecording.runReplay(CommandLine.arguments)) }
+    catch { print(error.localizedDescription); exit(2) }
+}
 let application = NSApplication.shared
 application.setActivationPolicy(.regular)
 let delegate = App()

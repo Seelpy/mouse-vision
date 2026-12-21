@@ -36,6 +36,10 @@ struct SignalGate {
     mutating func accept(time: Double) -> Bool {
         guard pending else { return true }
         if lost {
+            // A valid frame breaks a run of blink candidates even while
+            // we wait for enough frames to start publishing again.
+            blinkSince = nil
+            blinkFrames = 0
             if reopening == nil { reopening = time }
             goodFrames += 1
             guard goodFrames >= 3, time-reopening! >= Config.recovery else { return false }

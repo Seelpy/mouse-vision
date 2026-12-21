@@ -5,11 +5,11 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.4"
+    package static let version = "0.5"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
-    package static let blink = 0.53, reopen = 0.63, maxShift = 0.22
+    package static let blink = 0.53, maxShift = 0.22
     package static let hold = 0.120, recovery = 0.065
     package static let scale = 0.85...1.15, angles = [10.0, 8, 8]
     package static let fixations = [Point(0.5, 0.5), Point(0.2, 0.2), Point(0.8, 0.8)]
@@ -97,7 +97,7 @@ package struct Eye {
     }
 }
 
-package enum Issue: String, Error {
+package enum Issue: String, Error, Codable {
     case absent = "Посмотрите на экран, лицо вне кадра"
     case multiple = "В кадре должно быть одно лицо"
     case small = "Подвиньтесь ближе к камере"
@@ -110,14 +110,14 @@ package enum Issue: String, Error {
     case stale = "Нет свежего кадра"
 }
 
-package enum Mode: String, CaseIterable {
+package enum Mode: String, CaseIterable, Codable {
     case geometry = "Геометрия"
     case image = "Изображение"
     case linear = "Линейная"
     case combined = "Совместная"
 }
 
-package struct Observation {
+package struct Observation: Codable {
     package let middle: Point, spacing: Double, openings: Point
     package let angles: [Double?]
     package let features: [Mode: [Double]]
@@ -140,7 +140,7 @@ package struct Observation {
 }
 
 package struct Posture {
-    let reference: Point, spacing: Double, opening: Point, angles: [Double?]
+    let reference: Point, spacing: Double, angles: [Double?]
     var eyelids: Eyelids
     var ready = 0
 
@@ -149,9 +149,7 @@ package struct Posture {
         eyelids = Eyelids(frames)
         reference = center(frames.map { $0.middle })
         spacing = median(frames.map { $0.spacing })
-        opening = Point(quantile(frames.map { $0.openings.x }, 0.75),
-                        quantile(frames.map { $0.openings.y }, 0.75))
-        guard opening.min() >= Config.minOpening, spacing > 0 else { return nil }
+        guard eyelids.opening.min() >= Config.minOpening, spacing > 0 else { return nil }
         angles = (0..<3).map { index in
             let values = frames.compactMap { $0.angles[index] }
             return Double(values.count) >= 0.9*Double(frames.count) ? median(values) : nil
@@ -160,8 +158,7 @@ package struct Posture {
 
     package mutating func reset() { ready = 0; eyelids.reset() }
 
-    package mutating func check(_ frame: Observation, recovering: Bool = false,
-                                useTemplate: Bool = true) -> Issue? {
+    package mutating func check(_ frame: Observation, useTemplate: Bool = true) -> Issue? {
         guard distance(frame.middle, reference) <= Config.maxShift*spacing,
               Config.scale.contains(frame.spacing/spacing) else { reset(); return .pose }
         for i in angles.indices {
@@ -172,8 +169,7 @@ package struct Posture {
                 }
             }
         }
-        if eyelids.suspect(frame, relative:frame.openings/opening,
-                           recovering:recovering, useTemplate:useTemplate) {
+        if eyelids.suspect(frame, useTemplate:useTemplate) {
             return .blink
         }
         ready = min(3, ready+1)

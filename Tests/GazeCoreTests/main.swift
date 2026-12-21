@@ -74,12 +74,16 @@ var incomplete = Report(size:size,radius:12)
 incomplete.record(target: Point(0.16,0.16),points:Array(repeating: Point(-2,100),count:14))
 check(incomplete.hits == 0 && !incomplete.passed,"outside predictions are misses")
 
-func observation(_ t: Point, opening: Double = 6, shift: Double = 0, pupils: Bool = true, shut: Bool = false, wink: Bool = false) -> Observation {
+func observation(_ t: Point, opening: Double = 6, shift: Double = 0, pupils: Bool = true, shut: Bool = false, wink: Bool = false, weak: Bool = false) -> Observation {
     func eye(_ x: Double) -> Eye {
         let c = Point(x+shift,120)
         let bounds = [Point(-20,0),Point(0,-opening),Point(20,0),Point(0,opening)].map { c+$0 }
         let pupil = c+(t-Point(0.5,0.5))*Point(8,5)
         return try! Eye(contour:bounds,pupils:pupils ? [pupil] : []) { p in
+            if weak {
+                let h = p.x > c.x ? 1.0 : -1.0, v = p.y > c.y ? 1.0 : -1.0
+                return 128 + 60*(0.35*h + 0.75*v + 0.56*h*v)
+            }
             if shut || (wink && x == 80) { return p.y > c.y ? 190 : 35 }
             return p.x > c.x ? 180 : 40
         }
@@ -362,4 +366,94 @@ for fps in [15,30,60] {
     }
     check(correct && trial.blinkCount == 1,"time-based closure at \(fps) FPS")
 }
+// A downwards fixation must be usable both before and after a blink.
+let lookingDown = observation(Point(0.5,0.84),opening:3.6)
+let narrowOpen = observation(Point(0.5,0.84),opening:2.9)
+let tightlyShut = observation(Point(0.5,0.5),opening:1,shut:true)
+for learn in [false,true] {
+    let trial = Session(size:size)
+    var t = 0.0
+    func send(_ value: Result<Observation, Issue>, _ count: Int) {
+        for _ in 0..<count {
+            t += 1.0/30
+            trial.show(at:t)
+            trial.receive(value,time:t,now:t)
+        }
+    }
+    trial.prepare()
+    send(.success(normal),55)
+    trial.confirm(at:t)
+    if learn {
+        send(.success(tightlyShut),25)
+        trial.confirm(at:t)
+    } else { trial.beginTraining() }
+    send(.success(lookingDown),45)
+    check(trial.canConfirm,"downward gaze accepted before blink")
+    send(.success(tightlyShut),12)
+    check(!trial.canConfirm && trial.issue == Issue.blink.rawValue && trial.marker(at:t) == nil,
+          "confirmed closure blocks Enter and hides marker")
+    send(.success(lookingDown),45)
+    check(trial.canConfirm && trial.issue.isEmpty && trial.blinkCount == 1,
+          "same 60% opening accepted after blink, personalized=\(learn)")
+    if learn {
+        send(.success(observation(.zero,weak:true)),15)
+        check(trial.canConfirm && trial.blinkCount == 1,"weak binocular matches alone do not imply closure")
+        send(.success(narrowOpen),45)
+        check(trial.canConfirm && trial.blinkCount == 1,"personal threshold keeps narrow open gaze")
+        send(.success(tightlyShut),15)
+        check(trial.blinkCount == 2 && !trial.canConfirm,"personal threshold still rejects shut eyes")
+        send(.success(narrowOpen),45)
+        check(trial.canConfirm,"narrow open gaze recovers after blink")
+    }
+    trial.confirm(at:t)
+    check(trial.index == 1,"Enter advances after reopening")
+    send(.failure(.eyes),8)
+    send(.success(tightlyShut),1)
+    check(trial.issue != Issue.blink.rawValue,"one suspect frame after lost landmarks is not a blink")
+    let prior = trial.blinkCount
+    for _ in 0..<12 {
+        send(.success(normal),1)
+        send(.success(tightlyShut),1)
+    }
+    check(trial.blinkCount == prior && trial.issue != Issue.blink.rawValue,
+          "interleaved open frames interrupt blink confirmation during recovery")
+}
+var path = CursorPath()
+path.move(size*0.25,time:1,down:true,size:size)
+path.move(size*0.75,time:1.04,down:false,size:size)
+check(path.position(at:0.99) == nil && distance(path.position(at:1.02)!,size/2/size) < 0.0001,
+      "cursor aligned at capture, excluding frames before press")
+path.move(Point(-1,15),time:1.1,down:false,size:size)
+path.move(size/2,time:1.2,down:false,size:size)
+check(!path.active && path.position(at:1.2) == nil,"leaving window requires a fresh press")
+path.move(size/2,time:1.3,down:true,size:size)
+path.end()
+check(!path.active && path.stroke == 2,"button release stops capture")
+
+var dragRows = [MouseSample]()
+for i in 0..<900 {
+    let time = Double(i)/15
+    let pos = Point(0.5+0.45*sin(time*1.17),0.5+0.45*sin(time*0.72))
+    let value: Result<Observation,Issue> = i%130 == 0 ? .failure(.eyes) : .success(observation(pos))
+    dragRows.append(MouseSample(time:time,stroke:1,cursor:pos,value:value))
+}
+let encoded = try PropertyListEncoder().encode(dragRows)
+let replayed = try PropertyListDecoder().decode([MouseSample].self,from:encoded)
+let mouseFit = MouseCalibration.fit(replayed,size:size)!
+check(mouseFit.metrics.signal > 0.9 && mouseFit.metrics.medianError < 0.12,"mouse recording round trip, fit and held-out tracking")
+let altered = replayed.map { r in MouseSample(time:r.time,stroke:1,cursor:r.time >= 48 ? 1-r.cursor : r.cursor,value:r.value) }
+let changed = MouseCalibration.fit(altered,size:size)!
+check(changed.metrics.regressed(from:mouseFit.metrics),"regression detected on independently changed test labels")
+let runA = Session(size:size), runB = Session(size:size)
+runA.applyMouse(mouseFit)
+runB.applyMouse(changed)
+check(runA.phase == .canvas && runA.model!.raw(normal) == runB.model!.raw(normal) &&
+      runA.model!.raw(movingA) == runB.model!.raw(movingA),"test labels do not affect fit")
+runA.pause()
+runA.loading()
+runA.receive(.success(normal),time:1,now:1)
+check(runA.phase == .canvas,"mouse model resumes without targets")
+check(MouseCalibration.fit(Array(replayed.prefix(150)),size:size) == nil,"reject short recording")
+let parkedRows = replayed.map { MouseSample(time:$0.time,stroke:1,cursor:Point(0.5,0.5),value:$0.value) }
+check(MouseCalibration.fit(parkedRows,size:size) == nil,"no training from stationary pointer")
 print("\(tests) checks passed")

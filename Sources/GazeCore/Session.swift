@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 package enum Phase {
-    case start, loading, prepare, eyelids, train, fit, correct, validate, result, canvas, paused, failure
+    case start, loading, mouse, mouseFit, prepare, eyelids, train, fit, correct, validate, result, canvas, paused, failure
     package var active: Bool {
         switch self {
         case .start, .paused, .failure: return false
@@ -119,7 +119,9 @@ package final class Session {
 
     package func pause() {
         if phase != .loading {
-            suspended = [.eyelids,.train,.correct,.validate].contains(phase) ? phase : nil
+            if phase == .mouse || phase == .mouseFit { suspended = .mouse }
+            else if phase == .canvas && mouseMetrics != nil { suspended = .canvas }
+            else { suspended = [.eyelids,.train,.correct,.validate].contains(phase) ? phase : nil }
         }
         phase = .paused
         resetTarget()
@@ -129,6 +131,25 @@ package final class Session {
     package func fail(_ reason: String) {
         message = reason
         move(.failure)
+    }
+
+    package private(set) var mouseMetrics: MouseMetrics?
+    package func startMouse() { move(.mouse) }
+    package func fittingMouse() { move(.mouseFit) }
+
+    func installMouseModel(_ newModel: Model, posture newPose: Posture) {
+        model = newModel
+        posture = newPose
+        delta = .zero
+        report = nil
+        frameTime = nil
+        radius = newModel.radius(.zero)
+        move(.canvas)
+    }
+
+    package func applyMouse(_ fit: MouseFit) {
+        installMouseModel(fit.model,posture:fit.posture)
+        mouseMetrics = fit.metrics
     }
 
     package func prepare() { move(.prepare, [Point(0.5,0.5)]) }
@@ -177,7 +198,9 @@ package final class Session {
             measuring = nil
             sampler = Sampler()
         }
-        issue = reason.rawValue
+        // Landmark loss can precede a blink candidate. Only show a closure
+        // after the blink itself has lasted long enough.
+        issue = (reason == .blink && !gate.closed ? Issue.eyes : reason).rawValue
         lastIssue = issue
         if phase == .canvas && (reason == .absent || reason == .stale || reason == .multiple) {
             if missingSince == nil { missingSince = now }
@@ -232,8 +255,8 @@ package final class Session {
         }
         let elapsed = time - (start ?? time)
         if phase == .prepare {
-            guard frame.openings.min() >= Config.minOpening else { return reject(.blink, now: now) }
-            if model != nil, let reason = posture?.check(frame,recovering:gate.closed,useTemplate:useTemplate) { return reject(reason,now:now) }
+            guard model != nil || frame.openings.min() >= Config.minOpening else { return reject(.blink, now: now) }
+            if model != nil, let reason = posture?.check(frame,useTemplate:useTemplate) { return reject(reason,now:now) }
             guard resumeSignal(at:time) else { return }
             pending.add(frame,time:time,duration:Config.neutralTime)
             if preview == nil && pending.frames.count >= 6 {
@@ -243,8 +266,8 @@ package final class Session {
             updateProgress(duration:Config.neutralTime, count:Config.minimumFrames)
             return
         }
-        if let reason = posture?.check(frame,recovering:gate.closed,useTemplate:useTemplate) { return reject(reason, now: now) }
-        if let missingSince, now-missingSince > 2 {
+        if let reason = posture?.check(frame,useTemplate:useTemplate) { return reject(reason, now: now) }
+        if let missingSince, now-missingSince > 2, mouseMetrics == nil {
             correct()
             return
         }

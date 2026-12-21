@@ -3,3 +3,5 @@
 .swiftpm/
 dist/
 *.xcuserstate
+*.mvframe
+Recordings/

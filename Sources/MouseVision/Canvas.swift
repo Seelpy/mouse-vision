@@ -32,6 +32,55 @@ final class Canvas: NSView {
         if event.modifierFlags.contains(.command) { super.keyDown(with: event) }
         else if !event.isARepeat { key(event.keyCode) }
     }
+    var recording: MouseRecording?
+    private func pointer(_ event: NSEvent, down: Bool) {
+        guard session.phase == .mouse, let recording, recording.warning.isEmpty else { return }
+        let p = convert(event.locationInWindow,from:nil)
+        // NSEvent.timestamp and CMClock's host clock are both uptime-based.
+        recording.path.move(Point(p.x,p.y),time:event.timestamp,down:down,size:session.size)
+        if recording.path.active { recording.note = "" }
+        needsDisplay = true
+    }
+    override func rightMouseDown(with event: NSEvent) { pointer(event,down:true) }
+    override func rightMouseDragged(with event: NSEvent) { pointer(event,down:false) }
+    override func rightMouseUp(with event: NSEvent) { recording?.path.end(); needsDisplay = true }
+
+    private func drawMouse() {
+        guard let recording else { return }
+        let active = recording.path.active
+        let stats = recording.progress
+        let seconds = Int(stats.duration)
+        let ready = seconds >= 20 && stats.cells.count >= 7
+        let green = NSColor(srgbRed:0.03,green:0.52,blue:0.33,alpha:1)
+        let box = CGRect(x:bounds.midX-338,y:18,width:676,height:82)
+        pale.setFill()
+        NSBezierPath(roundedRect:box,xRadius:15,yRadius:15).fill()
+        let timer = String(format:"%02d:%02d",seconds/60,seconds%60)
+        let state = active ? "Запись" : (recording.saved > 0 ? "На паузе" : "Калибровка мышью")
+        text("\(state)    ·    \(timer)    ·    \(stats.cells.count) из 9 зон    ·    \(recording.saved) кадров",
+             34,16,active ? blue : ink,.semibold,x:bounds.midX-32,width:592)
+        for i in 0..<9 {
+            let frame = CGRect(x:box.maxX-67+CGFloat(i%3)*15,y:box.minY+20+CGFloat(i/3)*15,width:12,height:12)
+            (stats.cells.contains(i) ? green : NSColor.white).setFill()
+            NSBezierPath(roundedRect:frame,xRadius:3,yRadius:3).fill()
+        }
+        let line = active ? "Следите за курсором. Чтобы прерваться, отпустите правую кнопку" :
+            (ready ? "Enter   Применить калибровку     ·     Для точности запишите 2–3 минуты" :
+            "Удерживайте правую кнопку и медленно ведите курсор по экрану")
+        text(line,62,14,slate,.medium,x:bounds.midX-32,width:588)
+        if !active {
+            text("Смотрите на курсор",mid-61,30,ink,.bold)
+            text("Пройдите весь экран несколько раз в разных направлениях.",mid-10,17,slate)
+            text("Повторяйте проходы по краям и центру. Минимум 20 секунд и 7 зон.",mid+20,15,slate)
+            text("Вырезки лица и путь курсора сохраняются на этом Mac только при зажатой кнопке.",
+                 mid+61,14,slate)
+        }
+        var notice = recording.warning.isEmpty ? recording.note : recording.warning
+        if notice.isEmpty && active { notice = recording.signalWarning }
+        if notice.isEmpty && !active { notice = "Enter   Применить     ·     F   Папка записей     ·     Esc   Выйти" }
+        if !notice.isEmpty { text(notice,bounds.height-48,15,ink,.medium) }
+    }
+
     var session = Session(size: .zero)
     var showPreview = true
     var diagnostic = false, hint = "", performance = ""
@@ -106,9 +155,14 @@ final class Canvas: NSView {
             emblem(y: mid-139)
             text("Mouse Vision", mid-78, 40, ink, .bold)
             text("Узнайте, куда направлен ваш взгляд", mid-21, 21, ink, .medium)
-            text("Смотрите на синюю точку. Оранжевое кольцо показывает оценку взгляда.", mid+19, 16, slate)
-            text("Когда кольцо вокруг цели станет зелёным, нажмите Enter. Повторите для каждой точки.", mid+44, 16, slate)
-            text("Камера нужна для отслеживания глаз. Видео остаётся на Mac.", mid+161, 13, slate)
+            text("Ведите курсор правой кнопкой мыши и следите за ним глазами.", mid+19, 16, slate)
+            text("Можно также пройти калибровку по неподвижным мишеням.", mid+44, 16, slate)
+            text("Камера включится после выбора режима. Кадры остаются на Mac.", mid+161, 13, slate)
+            text("В режиме мыши вырезки лица и путь курсора сохраняются локально при зажатой правой кнопке.",
+                 mid+185,13,slate)
+        case .mouse: drawMouse()
+        case .mouseFit:
+            text("Проверяем точность на последних 20% записи…",mid-20,25,ink,.semibold)
         case .eyelids:
             text("Настройка моргания",mid-111,30,ink,.bold)
             text("Закройте глаза на секунду",mid-48,22,ink,.medium)
@@ -160,6 +214,9 @@ final class Canvas: NSView {
         if now < session.feedbackUntil && !session.canConfirm && !measuring && session.issue.isEmpty {
             prompt = session.feedback
         }
+        if session.issue == Issue.blink.rawValue && session.personalizedBlink {
+            prompt = "Если глаза открыты, нажмите B для проверки только по векам"
+        }
         text(prompt,side+25,16,session.ready ? green : ink,.semibold)
         var caption = tracking == nil ? "Ждём сигнал" : session.estimate
         if outside { caption = "Прогноз за краем" }
@@ -167,9 +224,6 @@ final class Canvas: NSView {
             caption = "Без новой поправки"
         }
         let extra = session.phase == .correct ? "     S  Пропустить поправку" : ""
-        if session.issue == Issue.blink.rawValue && session.personalizedBlink {
-            prompt = "Если глаза открыты, нажмите B для проверки только по векам"
-        }
         let legend = showPreview ? "Оранжевый круг — взгляд    ·    \(caption)     V  Скрыть" : "V  Показать оценку взгляда"
         let mode = session.personalizedBlink ? "Учтён образец век" : "По раскрытию век"
         let note = session.phase == .train && session.index == 0 ? "     ·    " + mode : ""
@@ -251,7 +305,7 @@ final class Canvas: NSView {
             let offset = String(format: "Δ  %+.0f, %+.0f pt", session.delta.x, session.delta.y)
             let detector = session.personalizedBlink ? "Персональный" : "По векам"
             let state = session.holding ? "Удержание" : (session.prediction == nil ? "Ждём сигнал" : "Слежение")
-            let lines = [
+            var lines = [
                 "\(state)    ·    120 мс    ·    B   Фильтр век",
                 "Фильтр морганий   \(detector)   ·   \(session.blinkCount) эп.",
                 "\(model.mode.rawValue)    λ \(model.lambda)     \(offset)",
@@ -260,8 +314,10 @@ final class Canvas: NSView {
                 "C  Поправка     R  Калибровка     D  Скрыть",
                 "Пробел  Пауза     Esc  Завершить сеанс"
             ]
+            if let metrics = session.mouseMetrics { lines.append(metrics.summary) }
+            lines.append("M  Калибровка мышью     F  Папка записей")
             ink.withAlphaComponent(0.94).setFill()
-            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:228),xRadius:16,yRadius:16).fill()
+            NSBezierPath(roundedRect: CGRect(x:18,y:18,width:428,height:28+CGFloat(lines.count)*25),xRadius:16,yRadius:16).fill()
             for (i,line) in lines.enumerated() {
                 text(line, 34+Double(i)*25, 14, .white, .medium, x:232,width:418)
             }
