@@ -39,7 +39,14 @@ package struct IconTrial {
     }
 
     package var target: Point? { attempts < targets.count ? targets[attempts] : nil }
-    package var passed: Bool { attempts == 100 && hits >= 99 }
+    package static let goalPercent = 95
+
+    // Count missing predictions in the denominator. Never round a near miss up.
+    package static func meetsGoal(hits: Int, attempts: Int, percent: Int = goalPercent) -> Bool {
+        attempts > 0 && hits*100 >= attempts*percent
+    }
+
+    package var passed: Bool { attempts == 100 && Self.meetsGoal(hits:hits,attempts:attempts) }
     package mutating func paint(at now: Double) { if shown == nil { shown = now } }
     package mutating func confirm(_ prediction: (Double,Point)?, now: Double) {
         guard let target, let start = shown, now-start >= 0.30 else { return }

@@ -196,12 +196,18 @@ final class MouseRecording {
                              stress:args.contains("--lens-stress"))
         print(result.metrics.summary,"·",result.label,"·",Int(result.lag*1000),"мс")
         print("Прогнозов",result.metrics.predicted,"из",result.metrics.count)
-        print(result.metrics.icons)
+        // Preserve the stricter contract for existing scripts.
+        let strict = args.contains("--require-99")
+        let percent = strict ? 99 : IconTrial.goalPercent
+        print(result.metrics.iconSummary(percent:percent))
         if let nearest = result.metrics.nearestCell, let top = result.metrics.topNine {
             print("Сетка 10 × 10   ·   Ячейка курсора первая",nearest,"из",result.metrics.count,
                   "·   В девятке",top,"из",result.metrics.count,"·   Второй шаг не оценён")
         }
-        if args.contains("--require-99") { return result.metrics.meetsGoal ? 0 : 3 }
+        if strict || args.contains("--require-95") {
+            return IconTrial.meetsGoal(hits:result.metrics.iconHits ?? 0,
+                                       attempts:result.metrics.count,percent:percent) ? 0 : 3
+        }
         if args.contains("--evaluate") { return 0 }
         let file = baseline(folder,vision:vision)
         if args.contains("--baseline") {

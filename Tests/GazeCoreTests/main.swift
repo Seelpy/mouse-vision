@@ -490,7 +490,11 @@ for i in 0..<12 {
 check(IconTrial.hit(size/2+Point(12,-12),target:size/2,size:size) &&
       !IconTrial.hit(size/2+Point(0,12.01),target:size/2,size:size),
       "24 pt target is a square with 12 pt half-width")
-for missed in [1,2] {
+check(IconTrial.meetsGoal(hits:389,attempts:409) && !IconTrial.meetsGoal(hits:388,attempts:409),
+      "95 percent requires at least 389 hits out of 409")
+check(!IconTrial.meetsGoal(hits:0,attempts:0) && !IconTrial.meetsGoal(hits:95,attempts:100,percent:99),
+      "empty recording fails and explicit 99 percent remains strict")
+for missed in [1,5,6] {
     var trial = IconTrial(size:size)
     trial.confirm((0,size/2),now:0)
     check(trial.attempts == 0,"no confirmation before paint")
@@ -504,7 +508,7 @@ for missed in [1,2] {
         trial.confirm(sample,now:start+0.51)
         trial.confirm(sample,now:start+0.52)
     }
-    check(trial.hits == 100-missed && trial.missing == 1 && trial.passed == (missed == 1)
+    check(trial.hits == 100-missed && trial.missing == 1 && trial.passed == (missed <= 5)
           && trial.attempts == 100 && trial.target == nil,"icon goal includes missing attempts, misses=\(missed)")
 }
 var staleTrial = IconTrial(size:size)

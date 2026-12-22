@@ -72,10 +72,11 @@ package struct MouseMetrics: Codable {
     // Approximate intent by assigning the moving cursor to its nearest
     // cell. This is coverage only, never a successful icon selection.
     package let nearestCell: Int?, topNine: Int?
-    package var meetsGoal: Bool { count > 0 && (iconHits ?? 0)*100 >= count*99 }
-    package var icons: String {
+    package var meetsGoal: Bool { IconTrial.meetsGoal(hits:iconHits ?? 0,attempts:count) }
+    package var icons: String { iconSummary(percent:IconTrial.goalPercent) }
+    package func iconSummary(percent: Int) -> String {
         guard let hits = iconHits, count > 0 else { return "Нет замера 24 × 24 pt" }
-        return String(format:"24 × 24 pt    %d из %d   ·   %.2f%%    /    цель 99%%",hits,count,100*Double(hits)/Double(count))
+        return String(format:"24 × 24 pt    %d из %d   ·   %.2f%%    /    цель %d%%",hits,count,100*Double(hits)/Double(count),percent)
     }
     func improves(on base: MouseMetrics) -> Bool {
         count == base.count && predicted >= base.predicted && predicted >= 100 &&

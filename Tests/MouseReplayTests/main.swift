@@ -86,7 +86,8 @@ precondition(failed.sample.issue == .eyes && CIImage(data:failed.jpeg!)!.extent.
 let args = ["MouseVision","--replay",recording.folder.path]
 let status = try MouseRecording.runReplay(args)
 precondition(status == 0)
-let goal = try MouseRecording.runReplay(args + ["--require-99"])
+let goal = try MouseRecording.runReplay(args + ["--require-95"])
+precondition(fit.metrics.icons.contains("цель 95%"))
 precondition(goal == 3 && !fit.metrics.meetsGoal)
 let session = canvas?.session ?? Session(size:size)
 session.applyMouse(fit)

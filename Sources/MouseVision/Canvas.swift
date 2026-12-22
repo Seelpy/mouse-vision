@@ -201,7 +201,7 @@ final class Canvas: NSView {
         } else {
             text("ВЫБОР ИКОНКИ   /   24 × 24 PT",mid-112,14,blue,.bold)
             text("\(trial.hits) попаданий из 100",mid-65,32,ink,.bold)
-            text(trial.passed ? "Цель 99% достигнута в этом сеансе" : "Цель 99% пока не достигнута",
+            text(trial.passed ? "Цель \(IconTrial.goalPercent)% достигнута в этом сеансе" : "Цель \(IconTrial.goalPercent)% пока не достигнута",
                  mid-10,18,ink,.medium)
             text("Без сигнала   \(trial.missing)    ·    Промахи с сигналом   \(100-trial.hits-trial.missing)",mid+31,16,slate)
             if let median = trial.medianPoints, let p90 = trial.p90Points {
