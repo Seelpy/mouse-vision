@@ -65,6 +65,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func reset() {
         stop()
         format = nil
+        view.headOptics = nil
         openSettings = false
         view.reviewFolder = nil
         view.reviewFit = nil
@@ -197,11 +198,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func connect(_ token: Int) {
         requested = clockTime()
+        camera.enableIris(session.headEnabled)
         camera.start(onFrame: { [weak self] frame in
             guard let self, token == self.generation else { return }
             if let format = self.format, format != frame.size {
                 self.session.fail("Изменился формат камеры. Начните калибровку заново.")
             } else {
+                if self.format == nil, let screen = self.screen,
+                   let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                    let displayWidth = CGDisplayScreenSize(CGDirectDisplayID(number.uint32Value)).width
+                    let camera = self.window.convertPoint(fromScreen:NSPoint(x:screen.frame.midX,y:screen.frame.maxY))
+                    let local = self.view.convert(camera,from:nil)
+                    self.view.headOptics = HeadOptics(frame:frame.size,camera:Point(local.x,local.y),
+                        intrinsics:frame.intrinsics,pointsPerMM:screen.frame.width/displayWidth)
+                }
                 self.format = frame.size
                 if self.session.phase == .mouse {
                     if NSEvent.pressedMouseButtons & 2 == 0 { self.view.recording?.path.end() }
@@ -307,6 +317,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func key(_ code: UInt16) {
+        defer { camera.enableIris(session.phase == .canvas && (session.headEnabled || session.collectingHead)) }
         if session.phase == .canvas && view.testKey(code,now:clockTime()) { return }
         switch code {
         case 36, 76:

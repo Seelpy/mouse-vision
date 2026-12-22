@@ -17,13 +17,15 @@ func tickUntil(_ predicate: () -> Bool) {
     }
     precondition(predicate(),"writer timeout")
 }
-func eyes(_ target: Point) -> Observation {
+func eyes(_ target: Point, motion: Int = 0) -> Observation {
     func eye(_ x: Double) -> Eye {
-        let c = Point(x,80)
+        let cx = 140 + (x-140)*(motion == 4 ? 1.08 : 1)
+        let c = Point(cx + (motion == 5 ? 13 : 0),motion == 6 ? 90 : 80)
         let points = [Point(-20,0),Point(0,-6),Point(20,0),Point(0,6)].map { c+$0 }
         return try! Eye(contour:points,pupils:[c+(target-0.5)*Point(8,5)]) { $0.x > c.x ? 180 : 40 }
     }
-    return Observation(eye(80),eye(200),yaw:0,pitch:0,roll:0)
+    return Observation(eye(80),eye(200),yaw:motion == 1 ? 0.08 : 0,
+        pitch:motion == 2 ? 0.08 : 0,roll:motion == 3 ? 0.08 : 0)
 }
 let info = FaceInfo(box:CGRect(x:0.25,y:0.25,width:0.5,height:0.5),size:Point(320,200),
                     revision:1,roll:0,yaw:0,pitch:0)
@@ -137,6 +139,27 @@ if let canvas {
     precondition(canvas.testKey(36,now:39.01))
     precondition(canvas.lensTrial?.hits == 1 && canvas.lensTrial?.attempts == 1)
     precondition(canvas.testKey(53,now:40) && !session.testingIcons)
+    canvas.headOptics = HeadOptics(frame:[320,200],camera:[640,-20],intrinsics:nil,pointsPerMM:5)
+    precondition(canvas.testKey(4,now:41) && session.collectingHead)
+    precondition(canvas.testKey(53,now:42) && !session.collectingHead && !session.testingIcons)
+    precondition(canvas.testKey(4,now:43) && session.collectingHead)
+    let trial = canvas.headTrial!
+    for step in 0..<84 {
+        let start = 44+Double(step)
+        let target = trial.target!
+        trial.paint(session,now:start)
+        for j in 1...28 {
+            let time = start+Double(j)/30
+            let f = eyes((target+Point(43,-31))/size,motion:trial.motion)
+            session.receive(.success(f),time:time,now:time)
+            trial.paint(session,now:time)
+        }
+        precondition(trial.ready && canvas.testKey(36,now:start+0.94))
+    }
+    precondition(trial.result?.count == 21 && !session.collectingHead)
+    precondition(canvas.testKey(34,now:129) && canvas.icons != nil && canvas.headTrial == nil)
+    precondition(canvas.testKey(53,now:130) && !session.testingIcons)
+    print("PASS  H → cancel → H → 84 confirmations → I → exit without camera recording")
     precondition(recording.saved == 480)
     print("PASS  P → synthetic gaze → zoom → manual confirmation → Esc")
     print("PASS  K → 25 stationary targets → Z → two confirmations → Esc, recorder inactive")

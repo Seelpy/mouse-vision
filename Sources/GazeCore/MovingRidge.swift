@@ -17,7 +17,13 @@ extension Ridge {
     init?(moving data: [(Point,Observation)], mode: Mode, lambda: Double, size: Point) {
         let samples: [(Point,[Double])] = data.compactMap { p,o in o.movingRow(mode).map { (p,$0) } }
         let count = samples.count
-        guard count >= 40, count*5 >= data.count*4, let cols = samples.first?.1.count,
+        guard count >= 40, count*5 >= data.count*4 else { return nil }
+        self.init(weighted:samples,lambda:lambda,size:size)
+    }
+
+    init?(weighted samples: [(Point,[Double])], lambda: Double, size: Point) {
+        let count = samples.count
+        guard count > 0, let cols = samples.first?.1.count, cols > 0,
               samples.allSatisfy({ $0.1.count == cols && $0.1.allSatisfy { $0.isFinite } }) else { return nil }
         let n = Double(count), stride = cols+1
         var means = [Double](repeating:0,count:cols)

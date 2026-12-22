@@ -708,4 +708,95 @@ if CommandLine.arguments.contains("--network") {
           && second.metrics.medianError > first.metrics.medianError,
           "changing evaluation labels does not change model selection or weights")
 }
+// H follows the same Session and tracker as the live canvas.
+func headTests() {
+    let optics = HeadOptics(frame:[320,240],camera:[720,-32],intrinsics:nil,pointsPerMM:5)
+    let known = HeadOptics(frame:[320,240],camera:[720,-32],
+        intrinsics:simd_float3x3(columns:([300,0,0],[0,310,0],[160,120,1])),pointsPerMM:5)
+    check(optics.estimatedFocal && !known.estimatedFocal,"camera intrinsics or documented fallback")
+    let irisContour = [Point(-20,0),Point(0,-12),Point(20,0),Point(0,12)]
+    let seed = Point(0.7,0)
+    let roundEye = try! Eye(contour:irisContour,pupils:[seed],refineIris:true) { length($0) < 6 ? 40 : 180 }
+    let flatEye = try! Eye(contour:irisContour,pupils:[seed],refineIris:true) { $0.x > 0 ? 180 : 40 }
+    check(roundEye.iris.map { length($0) < 0.015 } == true && flatEye.iris == nil,
+          "iris refinement needs a circular boundary on both sides")
+    func frame(_ pos: Point, _ m: Int, _ sign: Double) -> Observation {
+        let scale = m == 4 ? 1 + sign*0.08 : 1
+        let dx = m == 5 ? sign*14 : 0, dy = m == 6 ? sign*11 : 0
+        func eye(_ x: Double) -> Eye {
+            let c = Point(140+scale*x+dx,120+dy)
+            let contour = [Point(-20,0),Point(0,-6),Point(20,0),Point(0,6)].map { c+$0 }
+            return try! Eye(contour:contour,pupils:[c+(pos-0.5)*Point(8,5)]) { $0.x > c.x ? 180 : 40 }
+        }
+        let rad = sign*5*Double.pi/180
+        return Observation(eye(-60),eye(60),yaw:m == 1 ? rad : 0,
+                           pitch:m == 2 ? rad : 0,roll:m == 3 ? rad : 0)
+    }
+    let session = Session(size:size)
+    session.applyMouse(mouseFit)
+    session.collectingHead = true
+    var trial = HeadTrial(size:size,optics:optics)
+    var t = 0.0
+    func hold(_ f: Observation, count: Int = 33) {
+        trial.paint(session,now:t)
+        for _ in 0..<count {
+            t += 1/30
+            session.receive(.success(f),time:t,now:t)
+            trial.paint(session,now:t)
+        }
+    }
+    hold(normal)
+    check(trial.ready && trial.motion == 0,"H no automatic neutral confirmation")
+    trial.confirm(in:session,now:t+0.20)
+    check(trial.motion == 0,"H stale Enter never commits")
+    hold(normal)
+    trial.confirm(in:session,now:t)
+    hold(normal)
+    trial.confirm(in:session,now:t)
+    check(trial.motion == 1 && !trial.ready,"H still head cannot confirm a turn")
+    hold(frame([0.5,0.5],1,1))
+    check(trial.ready,"H detected yaw")
+    t += 1/30
+    session.receive(.failure(.blink),time:t,now:t)
+    trial.confirm(in:session,now:t)
+    check(trial.motion == 1 && !trial.ready,"H parked marker cannot earn progress")
+    for _ in 1...6 { trial.skip(in:session) }
+    for _ in 1..<9 {
+        hold(normal)
+        trial.confirm(in:session,now:t)
+        for _ in 1...6 { trial.skip(in:session) }
+    }
+    check(!trial.failure.isEmpty && !session.headEnabled,"H skips cannot fabricate coverage")
+
+    func run(_ invert: Bool) -> HeadResult {
+        trial = HeadTrial(size:size,optics:optics)
+        for i in 0..<84 {
+            guard let target = trial.target else { fatalError("unexpected end at \(i) \(trial.failure)") }
+            let m = trial.motion
+            if i == 64 {
+                trial.skip(in:session)
+                check(trial.index == 9 && trial.motion == 1,"H validation cannot be skipped")
+            }
+            let sign = trial.index%2 == 0 ? 1.0 : -1.0
+            let bias = Point(52 + (m == 1 ? sign*32 : 0),-35 + (m == 2 ? sign*26 : 0))
+            let point = (target + (invert && trial.checking ? -bias : bias))/size
+            hold(frame(point,m,sign))
+            precondition(trial.ready,"step \(i) not ready \(trial.hint) \(session.issue)")
+            trial.confirm(in:session,now:t)
+        }
+        return trial.result!
+    }
+    let bad = run(true)
+    check(!bad.accepted && !session.headEnabled,"H reject reversed residuals on hidden targets")
+    let good = run(false)
+    print("SYNTHETIC H",good.before,good.after,good.before90,good.after90)
+    check(good.count == 21 && good.byMotion.count == 7 && good.accepted && session.headEnabled,
+          "H learns a pose-dependent synthetic bias, 9 train and 3 unseen targets")
+    let failed = run(true)
+    check(!failed.accepted && session.headEnabled,"H failed recalibration keeps existing profile")
+    session.disableHead()
+    check(!session.headEnabled,"H can be disabled")
+}
+headTests()
+
 print("\(tests) checks passed")

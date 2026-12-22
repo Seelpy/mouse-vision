@@ -71,7 +71,12 @@ package final class Session {
     private var sets: [Mode:[Fixation]] = Dictionary(uniqueKeysWithValues:Mode.allCases.map { ($0,[Fixation]()) })
     private var groups = [[(Double,Point)]]()
     private var sampler = Sampler()
-    var focusMap: FocusMap?
+    var focusMap: FocusMap? { didSet { headMap = nil } }
+    var headMap: HeadMap?
+    private(set) var headSample: HeadSample?
+    package var headEnabled: Bool { headMap != nil }
+    package var collectingHead = false
+    package func disableHead() { headMap = nil }
     package var focused: Bool { focusMap != nil }
     private var unadjusted: (Double,Point)?
     package var basePrediction: (Double,Point)? { prediction == nil ? nil : unadjusted }
@@ -82,6 +87,7 @@ package final class Session {
 
     private func clearPrediction() {
         tracker = Tracker()
+        headSample = nil
         prediction = nil
     }
 
@@ -288,7 +294,7 @@ package final class Session {
             guard let raw = model?.raw(frame) else { return reject(.pupil, now:now) }
             guard resumeSignal(at:time) else { return }
             estimate = phase == .correct ? "До поправки" : "Оценка взгляда"
-            filter(phase == .correct ? raw : raw+delta, time:time)
+            filter(phase == .correct ? raw : raw+delta, time:time, frame:frame)
         }
         guard phase != .canvas, elapsed >= Config.settle, posture?.stable == true else { return }
         if phase == .validate {
@@ -319,11 +325,16 @@ package final class Session {
         }
     }
 
-    private func filter(_ raw: Point, time: Double) {
+    private func filter(_ raw: Point, time: Double, frame: Observation? = nil) {
+        headSample = nil
         if let p = tracker.update(raw,time:time,diagonal:length(size),moving:model?.moving == true,
                                   predictMotion:model?.predictMotion == true) {
             unadjusted = (time,p)
-            prediction = (time,phase == .canvas ? (focusMap?.map(p) ?? p) : p)
+            let base = phase == .canvas ? (focusMap?.map(p) ?? p) : p
+            if phase == .canvas, collectingHead || headMap != nil, let frame {
+                headSample = HeadSample(frame,time:time,base:base)
+            }
+            prediction = (time,headSample.flatMap { headMap?.apply($0) } ?? base)
         } else { prediction = nil }
     }
 

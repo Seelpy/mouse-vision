@@ -5,7 +5,7 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.8.1"
+    package static let version = "0.9.0"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
@@ -54,9 +54,10 @@ package struct Eye {
     package let middle: Point
     package let opening: Double
     package let pupil: Point?
+    package let iris: Point?
     package let image: [Double]
 
-    package init(contour: [Point], pupils: [Point], roll: Double = 0,
+    package init(contour: [Point], pupils: [Point], roll: Double = 0, refineIris: Bool = false,
                  luminance: (Point) -> Double?) throws {
         // Vision uses a bottom-left origin, while pixel buffers point down.
         // On a tilted face min/max X can select the lids instead of canthi.
@@ -85,6 +86,12 @@ package struct Eye {
             pupil = inside || near ? Point(dot(p-c, x), dot(p-c, y))/w : nil
         } else { pupil = nil }
 
+        if refineIris, let seed = pupil {
+            let outline = contour.map { Point(dot($0-c,x), dot($0-c,y))/w }
+            iris = Iris.refine(seed:seed,contour:outline) { p in
+                luminance(c + x*(w*p.x) + y*(w*p.y))
+            }
+        } else { iris = nil }
         var cells = [Double](repeating: 0, count: 60)
         for j in 0..<24 {
             let offset = w * 0.56 * ((Double(j)+0.5)/24 - 0.5)
@@ -125,9 +132,11 @@ package enum Mode: String, CaseIterable, Codable {
 package struct Observation: Codable {
     package let middle: Point, spacing: Double, openings: Point
     package let angles: [Double?]
+    let iris: Point?
     package let features: [Mode: [Double]]
 
     package init(_ left: Eye, _ right: Eye, yaw: Double?, pitch: Double?, roll: Double?) {
+        if let a = left.iris, let b = right.iris { iris = (a+b)/2 } else { iris = nil }
         middle = (left.middle + right.middle)/2
         spacing = distance(left.middle, right.middle)
         openings = Point(left.opening, right.opening)

@@ -32,16 +32,23 @@ final class Canvas: NSView {
         if event.modifierFlags.contains(.command) { super.keyDown(with: event) }
         else if !event.isARepeat { key(event.keyCode) }
     }
+    var headOptics: HeadOptics?
+    private var showHeadPreview = false
+    var headTrial: HeadTrial? { didSet {
+        session.collectingHead = headTrial?.target != nil
+        updateTestMode()
+    } }
     var lensTrial: LensTrial? { didSet { updateTestMode() } }
     var icons: IconTrial? { didSet { updateTestMode() } }
     var focus: FocusTrial? { didSet { updateTestMode() } }
     var choice: ChoiceTrial? { didSet { updateTestMode() } }
 
     private func updateTestMode() {
-        session.testingIcons = lensTrial != nil || icons != nil || focus != nil || choice != nil
+        session.testingIcons = headTrial != nil || lensTrial != nil || icons != nil || focus != nil || choice != nil
     }
 
     func closeTests() {
+        headTrial = nil
         lensTrial = nil
         icons = nil
         focus = nil
@@ -50,9 +57,18 @@ final class Canvas: NSView {
 
     func testKey(_ code: UInt16, now: Double) -> Bool {
         guard code != 49 else { return false }
-        let active = lensTrial?.target != nil || icons?.target != nil || choice?.target != nil || focus?.target != nil
-        if !active && [34,40,6,35].contains(code) {
+        let active = headTrial?.target != nil || lensTrial?.target != nil || icons?.target != nil || choice?.target != nil || focus?.target != nil
+        if !session.testingIcons && code == 51 && session.headEnabled {
+            session.disableHead()
+            needsDisplay = true
+            return true
+        }
+        if !active && [4,34,40,6,35].contains(code) {
             closeTests()
+            if code == 4, let optics = headOptics {
+                showHeadPreview = false
+                headTrial = HeadTrial(size:session.size,optics:optics)
+            }
             if code == 35 { lensTrial = LensTrial(size:session.size) }
             if code == 34 { icons = IconTrial(size:session.size) }
             if code == 40 { focus = FocusTrial(size:session.size) }
@@ -61,6 +77,8 @@ final class Canvas: NSView {
             switch code {
             case 53: closeTests()
             case 36,76:
+                headTrial?.confirm(in:session,now:now)
+                if headTrial?.target == nil { session.collectingHead = false }
                 lensTrial?.paint(session.prediction,now:now)
                 lensTrial?.confirm(now:now)
                 icons?.confirm(session.prediction,now:now)
@@ -71,7 +89,14 @@ final class Canvas: NSView {
             case 48:
                 choice?.nextPage()
                 lensTrial?.resetZoom()
+            case 9 where headTrial?.target != nil && headTrial?.checking == false:
+                showHeadPreview.toggle()
+            case 51 where headTrial != nil && session.headEnabled:
+                session.disableHead()
+                closeTests()
             case 1:
+                headTrial?.skip(in:session)
+                if headTrial?.target == nil { session.collectingHead = false }
                 choice?.confirm(now:now,skip:true)
                 lensTrial?.confirm(now:now,skip:true)
             default: break
@@ -79,6 +104,61 @@ final class Canvas: NSView {
         } else { return false }
         needsDisplay = true
         return true
+    }
+
+    private func drawHead(_ trial: HeadTrial, _ now: Double) {
+        if let point = trial.target {
+            trial.paint(session,now:now)
+            let label = trial.checking ? "ПРОВЕРКА   \(trial.index-8) ИЗ 3" : "НАСТРОЙКА   \(trial.index+1) ИЗ 9"
+            let top = point.y >= mid
+            let y = top ? 20.0 : bounds.height-132
+            text("\(label)     /     ШАГ   \(trial.motion+1) ИЗ 7",y,13,blue,.bold)
+            text(trial.instruction,y+24,22,ink,.semibold)
+            let color: NSColor = trial.ready ? .systemGreen : blue
+            text(trial.hint.isEmpty ? "Не отводите взгляд от точки" : trial.hint,
+                 y+58,16,trial.ready ? color : slate,.medium)
+            let skip = !trial.checking && trial.motion > 0 ? "S  Пропустить движение      " : ""
+            let preview = trial.checking ? "" : "V  Прогноз      "
+            text("\(preview)\(skip)Esc  Выйти      ·      Без записи фото",y+87,13,slate)
+            if !trial.checking, showHeadPreview, let gaze = session.prediction?.1 {
+                dot(gaze,7,.clear,.systemOrange)
+            }
+            dot(point,28,color.withAlphaComponent(0.10))
+            dot(point,20,.white,color.withAlphaComponent(0.3))
+            if trial.progress > 0 {
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter:NSPoint(x:point.x,y:point.y),radius:20,startAngle:-90,
+                              endAngle:-90+360*trial.progress,clockwise:false)
+                arc.lineWidth = 3
+                arc.lineCapStyle = .round
+                color.setStroke()
+                arc.stroke()
+            }
+            dot(point,5,color)
+            return
+        }
+        guard let r = trial.result else {
+            text("Поправка не рассчитана",mid-77,28,ink,.bold)
+            text(trial.failure,mid-22,17,slate)
+            text("H   Заново      Esc   На полотно",mid+38,16,blue,.semibold)
+            return
+        }
+        text("ДВИЖЕНИЕ ГОЛОВЫ   /   3 НОВЫЕ МИШЕНИ, 21 ФИКСАЦИЯ",mid-220,13,blue,.bold)
+        text(r.accepted ? "Поправка применена" : "Оставили прежнюю модель",mid-191,28,ink,.bold)
+        text(String(format:"Медиана   %.1f → %.1f pt       P90   %.1f → %.1f pt",r.before,r.after,r.before90,r.after90),
+             mid-144,18,ink,.medium)
+        let jitter = String(format:"Дрожание   %.1f → %.1f pt",r.jitterBefore,r.jitterAfter)
+        text("24 × 24 pt     \(r.hitsBefore) → \(r.hitsAfter) из \(r.count)      ·      \(jitter)",mid-112,15,slate)
+        for (i,pair) in r.byMotion.enumerated() {
+            let y = mid-76+Double(i)*27
+            let name = HeadTrial.names[i]
+            text(name,y,15,ink,.medium,x:bounds.midX-115,width:210)
+            text(String(format:"%.1f  →  %.1f pt",pair.0,pair.1),y,15,pair.1 <= pair.0 ? blue : slate,
+                 .medium,x:bounds.midX+100,width:220)
+        }
+        text("Медиана лучше на 5%, P90 и попадания не хуже, рост дрожания до 2 pt.",mid+124,14,slate)
+        text("I   Проверить на 100 целях     H   Повторить     Esc   На полотно",mid+162,15,blue,.semibold)
+        if session.headEnabled { text("Delete   Отключить поправку головы",mid+192,14,slate) }
     }
 
     private func drawFocus(_ now: Double) {
@@ -341,7 +421,7 @@ final class Canvas: NSView {
             text("Узнайте, куда направлен ваш взгляд", mid-21, 21, ink, .medium)
             text("Ведите курсор правой кнопкой мыши и следите за ним глазами.", mid+19, 16, slate)
             text("Можно также пройти калибровку по неподвижным мишеням.", mid+44, 16, slate)
-            text("Последнюю запись можно проверить без включения камеры.", mid+161, 13, slate)
+            text("После калибровки нажмите H на полотне, чтобы учесть движения головы.", mid+161, 13, slate)
             text("В режиме мыши вырезки лица и путь курсора сохраняются локально при зажатой правой кнопке.",
                  mid+185,13,slate)
         case .replay:
@@ -359,7 +439,7 @@ final class Canvas: NSView {
                          xRadius:14,yRadius:14).fill()
             text(stats.summary,mid-52,18,ink,.semibold)
             text(stats.icons,mid+11,16,ink,.semibold)
-            text("K  Настройка    ·    I  Прямой тест    ·    P  Лупа    ·    Z  Иконки",mid+165,14,blue,.semibold)
+            text("H  Движения головы    ·    K  Настройка    ·    I  Прямой тест    ·    P  Лупа",mid+165,14,blue,.semibold)
             text("«Открыть полотно» включит камеру и применит модель без повторной записи.",mid+134,14,slate)
         case .mouse: drawMouse()
         case .mouseFit:
@@ -376,7 +456,8 @@ final class Canvas: NSView {
         case .result:
             drawReport()
         case .canvas:
-            if lensTrial != nil { drawLens(now) }
+            if let headTrial { drawHead(headTrial,now) }
+            else if lensTrial != nil { drawLens(now) }
             else if focus != nil { drawFocus(now) }
             else if choice != nil { drawChoice(now) }
             else if icons != nil { drawIcons(now) }
@@ -491,7 +572,7 @@ final class Canvas: NSView {
         let maximum = report.errors.max().map(metric) ?? "—"
         text("Максимум  \(maximum)      Дрожание  \(jitter)      В круге  \(report.covered) из 9",mid+28,14,slate)
         text("Оценено \(report.errors.count) из 9 мишеней. Проценты ошибки и радиуса указаны от диагонали.",mid+52,14,slate)
-        text(report.passed ? "На полотне нажмите D для диагностики и C для коррекции." :
+        text(report.passed ? "На полотне нажмите H для настройки движений головы или D для диагностики." :
              "Можно повторить проверку или пройти калибровку заново.",mid+92,16,ink,.medium)
     }
 
@@ -522,6 +603,10 @@ final class Canvas: NSView {
             if let metrics = session.mouseMetrics {
                 lines.append(metrics.summary)
                 lines.append(metrics.icons)
+            }
+            lines.append(session.headEnabled ? "H   Голова     Delete  Отключить поправку" : "H   Настроить движения головы")
+            if let optics = headOptics {
+                lines.append(optics.estimatedFocal ? "Камера   Расчётный угол обзора 65°" : "Камера   Параметры из кадра")
             }
             lines.append(session.focused ? "K   Поправка активна до конца сеанса" : "K   Настроить по неподвижным целям")
             lines.append("P   Лупа     Z   Выбор из 100 иконок")

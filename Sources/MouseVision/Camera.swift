@@ -10,6 +10,7 @@ struct Frame {
     let size: Point
     let value: Result<Observation, Issue>
     let patch: FacePatch?
+    var intrinsics: simd_float3x3? = nil
 }
 
 struct FaceInfo: Codable {
@@ -71,7 +72,7 @@ struct FacePatch {
     }
 }
 
-private func extractEyes(_ buffer: CVPixelBuffer, size: Point, patch: inout FacePatch?) throws -> Observation {
+private func extractEyes(_ buffer: CVPixelBuffer, size: Point, patch: inout FacePatch?, refineIris: Bool) throws -> Observation {
     let source = CIImage(cvPixelBuffer:buffer)
     let factor = min(1.0,640.0/size.x)
     let overview = source.transformed(by:CGAffineTransform(scaleX:factor,y:factor))
@@ -86,11 +87,11 @@ private func extractEyes(_ buffer: CVPixelBuffer, size: Point, patch: inout Face
                         roll:found.roll?.doubleValue,yaw:found.yaw?.doubleValue,pitch:found.pitch?.doubleValue)
     let facePatch = FacePatch(info:info,buffer:buffer,image:roi)
     patch = facePatch
-    return try facePatch.measure(buffer,crop:crop,origin:.zero)
+    return try extractLandmarks(buffer,size:size,patch:facePatch,crop:crop,origin:.zero,refineIris:refineIris)
 }
 
 private func extractLandmarks(_ buffer: CVPixelBuffer, size: Point, patch: FacePatch,
-                              crop: FaceCrop, origin: Point) throws -> Observation {
+                              crop: FaceCrop, origin: Point, refineIris: Bool = false) throws -> Observation {
     let info = patch.info
     let request = VNDetectFaceLandmarksRequest()
     request.inputFaceObservations = [
@@ -124,14 +125,16 @@ private func extractLandmarks(_ buffer: CVPixelBuffer, size: Point, patch: FaceP
         return (1-dy)*top + dy*bottom
     }
     let roll = face.roll?.doubleValue ?? info.roll ?? 0
-    let left = try Eye(contour: points(marks.leftEye), pupils: points(marks.leftPupil), roll:roll, luminance: luminance)
-    let right = try Eye(contour: points(marks.rightEye), pupils: points(marks.rightPupil), roll:roll, luminance: luminance)
+    let left = try Eye(contour: points(marks.leftEye), pupils: points(marks.leftPupil), roll:roll, refineIris:refineIris, luminance: luminance)
+    let right = try Eye(contour: points(marks.rightEye), pupils: points(marks.rightPupil), roll:roll, refineIris:refineIris, luminance: luminance)
     return Observation(left, right, yaw: face.yaw?.doubleValue, pitch: face.pitch?.doubleValue,
                        roll: face.roll?.doubleValue)
 }
 
 final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let queue = DispatchQueue(label: "vision.video", qos: .userInitiated)
+    private var refineIris = false
+    func enableIris(_ enabled: Bool) { queue.async { self.refineIris = enabled } }
     private var session: AVCaptureSession?
     private var sink: ((Frame) -> Void)?
     private var error: ((String) -> Void)?
@@ -214,9 +217,14 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let time = CMSyncConvertTime(pts, from: session.synchronizationClock ?? host, to: host).seconds
         let result: Result<Observation,Issue>
         var patch: FacePatch?
-        do { result = .success(try extractEyes(buffer, size:size, patch:&patch)) }
+        do { result = .success(try extractEyes(buffer, size:size, patch:&patch,refineIris:refineIris)) }
         catch { result = .failure(error as? Issue ?? .eyes) }
-        let frame = Frame(time: time, size: size, value: result, patch:patch)
+        var frame = Frame(time: time, size: size, value: result, patch:patch)
+        if let data = CMGetAttachment(sample,key:kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix,
+                                      attachmentModeOut:nil) as? Data,
+           data.count == MemoryLayout<simd_float3x3>.size {
+            frame.intrinsics = data.withUnsafeBytes { $0.loadUnaligned(as:simd_float3x3.self) }
+        }
         DispatchQueue.main.async { sink(frame) }
     }
 }
