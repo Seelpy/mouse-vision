@@ -159,6 +159,37 @@ if let canvas {
     precondition(trial.result?.count == 21 && !session.collectingHead)
     precondition(canvas.testKey(34,now:129) && canvas.icons != nil && canvas.headTrial == nil)
     precondition(canvas.testKey(53,now:130) && !session.testingIcons)
+    var output = PointerOutput()
+    var cursor = Point(80,30)
+    var events = [CGEventType]()
+    let bounds = CGRect(x:0,y:0,width:size.x,height:size.y)
+    let button = PointerTarget(CGRect(x:620,y:395,width:24,height:24))
+    func receiveEvent(_ e: CGEvent) {
+        cursor = Point(e.location.x,e.location.y)
+        events.append(e.type)
+        if e.type != .mouseMoved { precondition(e.flags.isEmpty) }
+    }
+    for i in 1...24 {
+        let now = 131 + Double(i)/30
+        output.update((now,Point(605,403)),now:now,cursor:cursor,pressed:false,
+                      screen:bounds,targets:[button],send:receiveEvent)
+    }
+    precondition(!events.isEmpty && events.allSatisfy{$0 == .mouseMoved} && cursor == Point(632,407))
+    precondition(!output.click(now:131.81,cursor:cursor+10,pressed:false,send:receiveEvent))
+    precondition(!output.click(now:131.81,cursor:cursor,pressed:true,send:receiveEvent))
+    precondition(output.click(now:131.81,cursor:cursor,pressed:false,send:receiveEvent))
+    precondition(events.suffix(2) == [.leftMouseDown,.leftMouseUp])
+    precondition(!output.click(now:131.82,cursor:cursor,pressed:false,send:receiveEvent))
+    output.update(nil,now:132,cursor:cursor,pressed:false,screen:bounds,targets:[button],send:receiveEvent)
+    precondition(!output.click(now:132,cursor:cursor,pressed:false,send:receiveEvent))
+    session.drivingPointer = true
+    session.pause()
+    session.drivingPointer = false
+    precondition(session.canResumePointer && session.prediction == nil)
+    session.loading()
+    session.receive(.success(eyes(Point(0.5,0.5))),time:133,now:133)
+    precondition(session.phase == .canvas && session.prediction == nil)
+    print("PASS  desktop → magnet → explicit click only → missing gaze → pause → resume, local event sink")
     print("PASS  H → cancel → H → 84 confirmations → I → exit without camera recording")
     precondition(recording.saved == 480)
     print("PASS  P → synthetic gaze → zoom → manual confirmation → Esc")

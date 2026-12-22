@@ -32,6 +32,15 @@ final class Canvas: NSView {
         if event.modifierFlags.contains(.command) { super.keyDown(with: event) }
         else if !event.isARepeat { key(event.keyCode) }
     }
+    var pointerAction: () -> Void = {}
+    var pointerShortcut = false
+    private var pointerButton: CGRect { CGRect(x:bounds.maxX-234,y:18,width:216,height:40) }
+    override func mouseDown(with event: NSEvent) {
+        if session.phase == .canvas && !session.testingIcons &&
+            pointerButton.contains(convert(event.locationInWindow,from:nil)) {
+            pointerAction()
+        } else { super.mouseDown(with:event) }
+    }
     var headOptics: HeadOptics?
     private var showHeadPreview = false
     var headTrial: HeadTrial? { didSet {
@@ -421,7 +430,7 @@ final class Canvas: NSView {
             text("Узнайте, куда направлен ваш взгляд", mid-21, 21, ink, .medium)
             text("Ведите курсор правой кнопкой мыши и следите за ним глазами.", mid+19, 16, slate)
             text("Можно также пройти калибровку по неподвижным мишеням.", mid+44, 16, slate)
-            text("После калибровки нажмите H на полотне, чтобы учесть движения головы.", mid+161, 13, slate)
+            text("На полотне нажмите G для управления курсором или H для настройки движений головы.", mid+161, 13, slate)
             text("В режиме мыши вырезки лица и путь курсора сохраняются локально при зажатой правой кнопке.",
                  mid+185,13,slate)
         case .replay:
@@ -439,7 +448,7 @@ final class Canvas: NSView {
                          xRadius:14,yRadius:14).fill()
             text(stats.summary,mid-52,18,ink,.semibold)
             text(stats.icons,mid+11,16,ink,.semibold)
-            text("H  Движения головы    ·    K  Настройка    ·    I  Прямой тест    ·    P  Лупа",mid+165,14,blue,.semibold)
+            text("G  Управлять курсором    ·    H  Голова    ·    K  Настройка    ·    I  Тест",mid+165,14,blue,.semibold)
             text("«Открыть полотно» включит камеру и применит модель без повторной записи.",mid+134,14,slate)
         case .mouse: drawMouse()
         case .mouseFit:
@@ -577,6 +586,12 @@ final class Canvas: NSView {
     }
 
     private func drawGaze(_ now: Double) {
+        let button = pointerButton
+        blue.setFill()
+        NSBezierPath(roundedRect:button,xRadius:11,yRadius:11).fill()
+        text("Включить курсор   ·   G",button.minY+10,15,.white,.semibold,x:button.midX,width:button.width)
+        let stop = pointerShortcut ? "⌃⌥G  Вкл / выкл" : "Меню с глазом  Вкл / выкл"
+        text(stop+"     ⌃⌥J  Клик",button.maxY+8,12,slate,.medium,x:button.midX,width:button.width+24)
         var status = session.issue
         if status.isEmpty && now < session.feedbackUntil { status = session.feedback }
         if let p = session.marker(at:now) {

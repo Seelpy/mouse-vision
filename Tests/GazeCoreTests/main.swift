@@ -799,4 +799,59 @@ func headTests() {
 }
 headTests()
 
+func pointerTests() {
+    let area = CGRect(x:0,y:0,width:1280,height:800)
+    let target = PointerTarget(CGRect(x:100,y:100,width:24,height:24))
+    let next = PointerTarget(CGRect(x:138,y:100,width:24,height:24))
+    var pilot = PointerPilot()
+    var mouse = Point(600,400)
+    var t = 0.0
+    @discardableResult func sample(_ p: Point?, _ items: [PointerTarget], n: Int = 1, pressed: Bool = false) -> Int {
+        var count = 0
+        for _ in 0..<n {
+            t += 0.04
+            if let q = pilot.step(p.map { (t,$0) },now:t,cursor:mouse,pressed:pressed,screen:area,targets:items) {
+                mouse = q
+                count += 1
+            }
+        }
+        return count
+    }
+    let near = Point(82,115)
+    check(sample(near,[target],n:2)==0,"pointer starts only after fresh observations")
+    _ = pilot.step((t,near),now:t,cursor:mouse,pressed:false,screen:area,targets:[target])
+    check(!pilot.tracking,"redraw cannot count as new observation")
+    sample(near,[target],n:3)
+    check(!pilot.snapped,"no snap during a glance")
+    sample(near,[target],n:6)
+    check(pilot.snapped && mouse == Point(112,112),"invisible hit area lands inside 24pt button")
+    sample(Point(129,112),[target,next],n:8)
+    check(pilot.snapped && mouse == Point(112,112),"boundary noise keeps previous button")
+    sample(Point(150,112),[target,next],n:12)
+    check(pilot.snapped && mouse == Point(150,112),"a deliberate look can switch adjacent buttons")
+    sample(Point(150,112),[])
+    check(!pilot.snapped,"vanished button releases lock")
+    sample(Point(131,112),[target,next],n:15)
+    check(!pilot.snapped,"equidistant targets do not attract")
+    sample(Point(82,115),[target],n:10)
+    let stationary = mouse
+    check(sample(nil,[target],n:3)==0 && !pilot.snapped && mouse==stationary,"blink freezes cursor and clears target")
+    check(sample(Point(-4,60),[],n:6)==0 && sample(Point(.nan,40),[])==0,"reject offscreen and nonfinite gaze")
+    check(pilot.step((t-0.18,near),now:t,cursor:mouse,pressed:false,screen:area,targets:[]) == nil,"stale frame never moves cursor")
+    sample(near,[target],n:10)
+    mouse = Point(730,400)
+    check(sample(near,[target],n:25)==0 && !pilot.tracking,"manual input takes over immediately")
+    check(sample(near,[target],n:15)>0,"resume after hand idle interval")
+    check(sample(near,[target],n:40,pressed:true)==0 && !pilot.snapped,"never steer a drag")
+    let full = CGRect(x:-1400,y:-30,width:1280,height:800)
+    for i in 1...8 {
+        let now = t+2+Double(i)/30
+        if let dest = pilot.step((now,Point(-450,200)),now:now,cursor:mouse,pressed:false,screen:full,targets:[]) {
+            mouse = dest
+        }
+    }
+    check(full.contains(CGPoint(x:mouse.x,y:mouse.y)),"global coordinates support offset built-in display")
+}
+pointerTests()
+
 print("\(tests) checks passed")

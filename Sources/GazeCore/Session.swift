@@ -81,6 +81,8 @@ package final class Session {
     private var unadjusted: (Double,Point)?
     package var basePrediction: (Double,Point)? { prediction == nil ? nil : unadjusted }
     package var testingIcons = false
+    package var drivingPointer = false
+    package var canResumePointer: Bool { phase == .paused && suspended == .canvas && model != nil }
     private var missingSince: Double?
 
     package init(size: Point) { self.size = size }
@@ -128,10 +130,10 @@ package final class Session {
         missingSince = nil
     }
 
-    package func pause() {
+    package func pause(preserveCanvas: Bool = false) {
         if phase != .loading {
             if phase == .mouse || phase == .mouseFit { suspended = .mouse }
-            else if phase == .canvas && mouseMetrics != nil { suspended = .canvas }
+            else if phase == .canvas && (mouseMetrics != nil || drivingPointer || preserveCanvas) { suspended = .canvas }
             else { suspended = [.eyelids,.train,.correct,.validate].contains(phase) ? phase : nil }
         }
         phase = .paused
@@ -282,7 +284,7 @@ package final class Session {
             return
         }
         if let reason = posture?.check(frame,useTemplate:useTemplate) { return reject(reason, now: now) }
-        if let missingSince, now-missingSince > 2, mouseMetrics == nil, !testingIcons {
+        if let missingSince, now-missingSince > 2, mouseMetrics == nil, !testingIcons, !drivingPointer {
             correct()
             return
         }

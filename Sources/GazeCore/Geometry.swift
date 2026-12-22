@@ -5,7 +5,7 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.9.0"
+    package static let version = "0.10.0"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10

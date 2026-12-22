@@ -4,6 +4,9 @@ import GazeCore
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let camera = Camera()
+    private lazy var desktop = Desktop()
+    private var screenFrame: NSRect?
+    private var requestingAccess = false
     private let view = Canvas()
     private var window: NSWindow!
     private var session: Session { view.session }
@@ -44,6 +47,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.key = { [weak self] in self?.key($0) }
         view.painted = { [weak self] in self?.paint($0,$1) }
         view.wantsLayer = true
+        desktop.toggle = { [weak self] in self?.toggleDesktop() }
+        desktop.show = { [weak self] in self?.showWindow() }
+        desktop.lostPermission = { [weak self] in self?.showWindow() }
+        view.pointerAction = { [weak self] in self?.toggleDesktop() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for event in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification] {
+            workspace.addObserver(self,selector:#selector(pause),name:event,object:nil)
+        }
+        workspace.addObserver(self,selector:#selector(appChanged),name:NSWorkspace.didActivateApplicationNotification,object:nil)
         reset()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -52,7 +64,64 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 1/60.0, repeats: true) { [weak self] _ in self?.tick() }
     }
 
+    @objc private func appChanged() {
+        if desktop.active { desktop.invalidateTargets() }
+    }
+
+    private func showWindow() {
+        if desktop.active { pause() }
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showWindow() }
+        return true
+    }
+
+    private func toggleDesktop() {
+        if desktop.active { pause(); return }
+        guard !requestingAccess, (session.phase == .canvas && !session.testingIcons) || session.canResumePointer,
+              let screen, let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        else { return }
+        guard AXIsProcessTrusted() else {
+            requestingAccess = true
+            showWindow()
+            let alert = NSAlert()
+            alert.messageText = "Разрешите управление курсором"
+            alert.informativeText = "В настройках macOS откройте «Конфиденциальность и безопасность» → «Универсальный доступ». Включите Mouse Vision, затем снова включите курсор. Разрешение нужно для перемещения мыши, клика и поиска кнопок. Автоматических кликов нет."
+            alert.addButton(withTitle:"Открыть настройки")
+            alert.addButton(withTitle:"Отмена")
+            if alert.runModal() == .alertFirstButtonReturn {
+                let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                _ = AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
+                if session.phase == .canvas { pause() }
+                NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+            }
+            requestingAccess = false
+            return
+        }
+        guard screenFrame == screen.frame else { invalidateGeometry(); showWindow(); return }
+        let rect = window.convertToScreen(view.convert(view.bounds,to:nil))
+        let bounds = CGDisplayBounds(id.uint32Value)
+        let origin = Point(bounds.minX+rect.minX-screen.frame.minX,bounds.minY+screen.frame.maxY-rect.maxY)
+        session.drivingPointer = true
+        desktop.start(on:bounds,origin:origin)
+        if session.phase == .paused { begin(resume:true) }
+        guard desktop.active else { return }
+        window.orderOut(nil)
+        if NSApp.isActive { NSApp.deactivate() }
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if screenFrame != nil && screenFrame != screen?.frame { invalidateGeometry() }
+    }
+
     private func stop() {
+        desktop.stop()
+        session.drivingPointer = false
         view.closeTests()
         view.recording?.path.end()
         generation += 1
@@ -65,6 +134,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func reset() {
         stop()
         format = nil
+        screenFrame = nil
         view.headOptics = nil
         openSettings = false
         view.reviewFolder = nil
@@ -169,11 +239,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func begin(resume: Bool = false, mouse: Bool = false) {
         if !resume { reset() }
         if mouse { view.recording = MouseRecording(size:size) }
-        guard let screen, screen == window.screen else {
+        guard let screen, screen == window.screen || (desktop.active && screenFrame == screen.frame) else {
             session.fail("Перенесите окно на встроенный дисплей MacBook.")
             update()
             return
         }
+        screenFrame = screen.frame
         session.loading()
         update()
         let token = generation
@@ -242,7 +313,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             session.fail("Нет ответа от камеры. Закройте другие программы с видео и повторите.")
         } else { session.tick(now) }
         update()
-        if session.phase.timed || session.phase == .canvas || session.phase == .mouse { view.needsDisplay = true }
+        if desktop.active {
+            if session.phase == .canvas { desktop.tick(session.prediction,now:now) }
+            else if session.phase != .loading { pause() }
+        } else if session.phase.timed || session.phase == .canvas || session.phase == .mouse { view.needsDisplay = true }
     }
 
     private func paint(_ stamp: Double, _ now: Double) {
@@ -258,6 +332,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func update() {
         guard session.phase != displayed else { return }
         displayed = session.phase
+        desktop.ready = (session.phase == .canvas && !session.testingIcons) || session.canResumePointer
+        view.pointerShortcut = desktop.shortcut
         window.title = "Mouse Vision  ·  \(Config.version)"
         requested = 0
         let retryMouse = session.phase == .failure && view.recording != nil
@@ -278,11 +354,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           }),("На главную",cancel)])
         case .mouse,.mouseFit: view.actions([])
         case .paused:
-            view.hint = "Камера выключена. После продолжения снова посмотрите на мишень."
+            view.hint = session.canResumePointer ? "Камера выключена. G — включить курсор, пробел — вернуться на полотно." :
+                "Камера выключена. После продолжения снова посмотрите на мишень."
             if view.recording != nil { view.hint = "Камера выключена. Уже записанные кадры сохранены." }
             view.actions([("Продолжить",{ [unowned self] in self.begin(resume:true) }),("Завершить",cancel)])
         case .failure:
+            let hidden = desktop.active || !window.isVisible
             stop()
+            if hidden { showWindow() }
             view.hint = session.message
             if openSettings {
                 view.actions([("Настройки камеры",{
@@ -311,20 +390,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func pause() {
         guard session.phase.active else { return }
+        session.pause(preserveCanvas:requestingAccess)
         stop()
-        session.pause()
         update()
     }
 
     private func key(_ code: UInt16) {
         defer { camera.enableIris(session.phase == .canvas && (session.headEnabled || session.collectingHead)) }
-        if session.phase == .canvas && view.testKey(code,now:clockTime()) { return }
+        if session.phase == .canvas && view.testKey(code,now:clockTime()) {
+            desktop.ready = !session.testingIcons
+            view.pointerShortcut = desktop.shortcut
+            return
+        }
         switch code {
         case 36, 76:
             if session.phase == .start { begin() }
             else if session.phase == .review { useRecording() }
             else if session.phase == .mouse { finishMouse() }
             else { session.confirm(at:clockTime()); update() }
+        case 5: toggleDesktop()
         case 37 where session.phase == .start: reviewLatest(vision:false)
         case 46: startMouse()
         case 3 where session.phase == .canvas || session.phase == .mouse || session.phase == .start:
@@ -358,6 +442,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidChangeScreen(_ notification: Notification) { invalidateGeometry() }
     func windowWillMiniaturize(_ notification: Notification) { pause() }
     func applicationDidResignActive(_ notification: Notification) {
+        guard !desktop.active && !requestingAccess else { return }
         // A system permission sheet may take focus before the camera has started.
         if session.phase != .loading || requested > 0 { pause() }
     }
