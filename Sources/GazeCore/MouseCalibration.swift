@@ -77,6 +77,10 @@ package struct MouseMetrics: Codable {
         guard let hits = iconHits, count > 0 else { return "Нет замера 24 × 24 pt" }
         return String(format:"24 × 24 pt    %d из %d   ·   %.2f%%    /    цель 99%%",hits,count,100*Double(hits)/Double(count))
     }
+    func improves(on base: MouseMetrics) -> Bool {
+        count == base.count && predicted >= base.predicted && predicted >= 100 &&
+        (iconHits ?? 0) >= (base.iconHits ?? 0) && medianError < base.medianError && p90 <= base.p90
+    }
     package var signal: Double { Double(predicted)/Double(count) }
     package var summary: String {
         String(format:"Ошибка %.1f%%   ·   P90 %.1f%%   ·   Сигнал %.0f%%",medianError*100,p90*100,signal*100)
@@ -94,12 +98,13 @@ package struct MouseFit {
     package let lag: Double
     package var canvas: Point { model.size }
     package var mode: Mode { model.mode }
+    package var label: String { model.label }
 }
 
 package enum MouseCalibration {
     // Split by active capture time, preserving chronological order. Ignore
     // pauses and never align across a mouse-up or a split boundary.
-    package static func fit(_ rows: [MouseSample], size: Point) -> MouseFit? {
+    package static func fit(_ rows: [MouseSample], size: Point, neural: Bool = true, stress: Bool = false) -> MouseFit? {
         guard rows.count >= 100, size.min() > 0 else { return nil }
         var progress = MouseProgress()
         var clock = [Double]()
@@ -172,13 +177,48 @@ package enum MouseCalibration {
               let calibrated = Posture(neutral + tune.compactMap { $0.observation }.filter {
                   $0.openings.min() >= Config.minOpening
               }, moving:true) else { return nil }
-        let model = Model(mode:chosen.mode,lambda:chosen.lambda,fit:final,size:size,
+        var model = Model(mode:chosen.mode,lambda:chosen.lambda,fit:final,size:size,
                           residuals:chosen.residuals,moving:true)
-        // Score the actual displayed estimate against the current pointer,
-        // including tracking delay. Never give the held-out cursor to Session.
+        // A conservative blend limits the network's influence on new head
+        // poses. Accept it only if it improves the actual tracking pipeline
+        // on the middle block. Never compare alternatives on the test block.
+        if neural, train.count >= 1000, lag == 0 {
+            func samples(_ rows: [MouseSample]) -> [(Point,Observation)] {
+                rows.compactMap { row in
+                    guard let o = row.observation, o.openings.max() > 0.08,
+                          o.openings.min() > 0.05 else { return nil }
+                    return (row.cursor,o)
+                }
+            }
+            if let net = PersonalNetwork(samples(train),size:size) {
+                var candidate = chosen
+                candidate.network = net
+                candidate.predictMotion = true
+                if let original = score(chosen,posture:posture,test:tune),
+                   let alternative = score(candidate,posture:posture,test:tune),
+                   alternative.improves(on:original),
+                   let refit = PersonalNetwork(samples(train+tune),size:size) {
+                    let errors: [[Point]] = tune.compactMap { row in
+                        guard let frame = row.observation, let p = candidate.raw(frame) else { return nil }
+                        return [p-row.cursor*size]
+                    }
+                    model = Model(mode:chosen.mode,lambda:chosen.lambda,fit:final,size:size,
+                                  residuals:errors,moving:true,network:refit,predictMotion:true)
+                }
+            }
+        }
+        guard !Task.isCancelled, let stats = score(model,posture:calibrated,test:test,stress:stress) else { return nil }
+        return MouseFit(model:model,posture:calibrated,metrics:stats,lag:model.network == nil ? lag : 0)
+    }
+
+    // Score the actual displayed estimate against the current pointer,
+    // including tracking delay. Never give the held-out cursor to Session.
+    private static func score(_ model: Model, posture calibrated: Posture, test: [MouseSample], stress: Bool = false) -> MouseMetrics? {
+        let size = model.size
         let session = Session(size:size)
         let icons = ChoiceTrial(size:size).icons
         var nearest = 0, included = 0
+        var noise = [Point?]()
         var errors = [Double](), hits = 0
         for i in test.indices {
             let row = test[i]
@@ -187,6 +227,7 @@ package enum MouseCalibration {
             }
             session.receive(row.value,time:row.time,now:row.time)
             session.tick(row.time)
+            if stress { noise.append(session.prediction.map { $0.1-row.cursor*size }) }
             if let p = session.prediction?.1 {
                 let ranked = ChoiceTrial.nearest(p,in:icons)
                 let reference = ChoiceTrial.nearest(row.cursor*size,in:icons)[0]
@@ -196,10 +237,11 @@ package enum MouseCalibration {
                 if IconTrial.hit(p,target:row.cursor*size,size:size) { hits += 1 }
             }
         }
+        if stress { PrecisionLens.stressTest(size:size,noise:noise) }
         guard errors.count >= 10 else { return nil }
         let stats = MouseMetrics(count:test.count,predicted:errors.count,
                                  medianError:median(errors),p90:quantile(errors,0.9),iconHits:hits,
                                  nearestCell:nearest,topNine:included)
-        return MouseFit(model:model,posture:calibrated,metrics:stats,lag:lag)
+        return stats
     }
 }

@@ -100,6 +100,9 @@ package struct Model {
     package let mode: Mode, lambda: Double, fit: Ridge, size: Point
     let residuals: [[Point]]
     var moving = false
+    var network: PersonalNetwork?
+    var predictMotion = false
+    package var label: String { (network == nil ? mode.rawValue : "Гибридная модель") + (predictMotion ? " + движение" : "") }
 
     private func errors(_ delta: Point) -> [Double] {
         residuals.map { values in median(values.map { length($0 + delta) }) }
@@ -108,8 +111,11 @@ package struct Model {
     package func radius(_ delta: Point) -> Double { max(12, quantile(errors(delta), 0.8)) }
 
     package func raw(_ observation: Observation) -> Point? {
-        guard let row = moving ? observation.movingRow(mode) : observation.features[mode], let value = fit.predict(row) else { return nil }
-        return value * size
+        let net = network?.predict(observation)
+        guard let row = moving ? observation.movingRow(mode) : observation.features[mode], let value = fit.predict(row)
+        else { return net.map { $0*size } }
+        if let net { return (net*0.25 + value*0.75)*size }
+        return value*size
     }
 
     package static func select(_ sets: [Mode: [Fixation]], size: Point) -> Model? {

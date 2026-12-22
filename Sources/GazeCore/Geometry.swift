@@ -5,7 +5,7 @@ import simd
 package typealias Point = SIMD2<Double>
 
 package enum Config {
-    package static let version = "0.7"
+    package static let version = "0.8"
     package static let settle = 0.45, collect = 0.70, maxAge = 0.15
     package static let neutralTime = 1.5, minimumFrames = 20
     package static let minWidth = 24.0, contrast = 8.0, minOpening = 0.10
@@ -56,9 +56,14 @@ package struct Eye {
     package let pupil: Point?
     package let image: [Double]
 
-    package init(contour: [Point], pupils: [Point], luminance: (Point) -> Double?) throws {
-        guard contour.count >= 4, let a = contour.min(by: { $0.x < $1.x }),
-              let b = contour.max(by: { $0.x < $1.x }) else { throw Issue.eyes }
+    package init(contour: [Point], pupils: [Point], roll: Double = 0,
+                 luminance: (Point) -> Double?) throws {
+        // Vision uses a bottom-left origin, while pixel buffers point down.
+        // On a tilted face min/max X can select the lids instead of canthi.
+        // Keep the original axis near upright for compatibility with recordings.
+        let axis = abs(roll) < .pi/6 ? Point(1,0) : Point(cos(roll),-sin(roll))
+        guard contour.count >= 4, let a = contour.min(by: { dot($0,axis) < dot($1,axis) }),
+              let b = contour.max(by: { dot($0,axis) < dot($1,axis) }) else { throw Issue.eyes }
         let w = distance(a, b)
         guard w >= Config.minWidth else { throw Issue.small }
         let x = (b-a)/w, y = Point(-x.y, x.x), c = (a+b)/2

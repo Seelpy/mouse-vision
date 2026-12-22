@@ -32,15 +32,17 @@ final class Canvas: NSView {
         if event.modifierFlags.contains(.command) { super.keyDown(with: event) }
         else if !event.isARepeat { key(event.keyCode) }
     }
+    var lensTrial: LensTrial? { didSet { updateTestMode() } }
     var icons: IconTrial? { didSet { updateTestMode() } }
     var focus: FocusTrial? { didSet { updateTestMode() } }
     var choice: ChoiceTrial? { didSet { updateTestMode() } }
 
     private func updateTestMode() {
-        session.testingIcons = icons != nil || focus != nil || choice != nil
+        session.testingIcons = lensTrial != nil || icons != nil || focus != nil || choice != nil
     }
 
     func closeTests() {
+        lensTrial = nil
         icons = nil
         focus = nil
         choice = nil
@@ -48,9 +50,10 @@ final class Canvas: NSView {
 
     func testKey(_ code: UInt16, now: Double) -> Bool {
         guard code != 49 else { return false }
-        let active = icons?.target != nil || choice?.target != nil || focus?.target != nil
-        if !active && [34,40,6].contains(code) {
+        let active = lensTrial?.target != nil || icons?.target != nil || choice?.target != nil || focus?.target != nil
+        if !active && [34,40,6,35].contains(code) {
             closeTests()
+            if code == 35 { lensTrial = LensTrial(size:session.size) }
             if code == 34 { icons = IconTrial(size:session.size) }
             if code == 40 { focus = FocusTrial(size:session.size) }
             if code == 6 { choice = ChoiceTrial(size:session.size) }
@@ -58,13 +61,19 @@ final class Canvas: NSView {
             switch code {
             case 53: closeTests()
             case 36,76:
+                lensTrial?.paint(session.prediction,now:now)
+                lensTrial?.confirm(now:now)
                 icons?.confirm(session.prediction,now:now)
                 focus?.paint(session.basePrediction,now:now)
                 focus?.confirm(in:session,now:now)
                 choice?.paint(session.prediction,now:now)
                 choice?.confirm(now:now)
-            case 48: choice?.nextPage()
-            case 1: choice?.confirm(now:now,skip:true)
+            case 48:
+                choice?.nextPage()
+                lensTrial?.resetZoom()
+            case 1:
+                choice?.confirm(now:now,skip:true)
+                lensTrial?.confirm(now:now,skip:true)
             default: break
             }
         } else { return false }
@@ -133,23 +142,74 @@ final class Canvas: NSView {
         text(page+"S   Пропустить с промахом     ·     Esc   Завершить тест",bounds.height-36,14,slate)
     }
 
+    private func drawLens(_ now: Double) {
+        guard let trial = lensTrial else { return }
+        guard let target = trial.target else {
+            text("ВЫБОР С ЛУПОЙ   /   24 × 24 PT",mid-106,14,blue,.bold)
+            text("С увеличением   \(trial.hits) из 100",mid-65,30,ink,.bold)
+            text("Сбросов масштаба   \(trial.resets)     ·     Пропусков   \(trial.missing)",mid-8,16,slate)
+            text("P   Повторить      I   Без увеличения      Esc   На полотно",mid+56,16,blue,.semibold)
+            return
+        }
+        lensTrial?.paint(session.prediction,now:now)
+        guard let lens = lensTrial?.lens else { return }
+        let p = lens.screen(target)
+        let low = lens.screen(target-12), high = lens.screen(target+12)
+        let rect = NSRect(x:low.x,y:low.y,width:high.x-low.x,height:high.y-low.y)
+        let middle = session.size/2
+        let ready = lens.selection(now:now) != nil
+        let box = NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4)
+        blue.withAlphaComponent(0.14).setFill()
+        box.fill()
+        blue.setStroke()
+        box.lineWidth = 2
+        box.stroke()
+        dot(p,5,blue)
+        let cross = NSBezierPath()
+        for axis in [Point(1,0),Point(0,1)] {
+            for sign in [-1.0,1.0] {
+                let a = middle+axis*sign*6, b = middle+axis*sign*19
+                cross.move(to:NSPoint(x:a.x,y:a.y))
+                cross.line(to:NSPoint(x:b.x,y:b.y))
+            }
+        }
+        NSColor.systemOrange.setStroke()
+        cross.lineWidth = 3
+        cross.stroke()
+        dot(middle,2,.systemOrange)
+        let guide = session.prediction == nil ? "Ждём сигнал" : "Смотрите на синюю точку"
+        let title = ready ? "Enter   Подтвердить центр прицела" : guide
+        let top = p.y < mid ? bounds.height-77 : 18.0
+        text(String(format:"ЛУПА   %d / 100     ·     ×%.1f     ·     %@",trial.attempts+1,lens.scale,title),
+             top,16,ink,.semibold)
+        text("Tab   Сбросить увеличение     ·     S   Пропустить с промахом     ·     Esc   Выйти",top+27,14,slate)
+    }
+
     private func drawIcons(_ now: Double) {
         guard let trial = icons else { return }
         if let target = trial.target {
             let y = target.y < mid ? bounds.height-78 : 24.0
             text("Иконка \(trial.attempts+1) из 100    ·    24 × 24 pt",y,15,blue,.semibold)
-            text("Посмотрите в центр квадрата и нажмите Enter.    Esc   Вернуться",y+26,15,slate)
+            icons?.paint(at:now)
+            icons?.observe(session.prediction,now:now)
+            let ready = icons?.ready(at:now) == true
+            let guide = ready ? "Нажмите Enter" : "Удерживайте взгляд в центре квадрата"
+            text(guide+"    ·    Esc   Вернуться",y+26,15,ready ? blue : slate)
             blue.setFill()
             NSRect(x:target.x-12,y:target.y-12,width:24,height:24).fill()
             dot(target,2,.white)
-            icons?.paint(at:now)
         } else {
             text("ВЫБОР ИКОНКИ   /   24 × 24 PT",mid-112,14,blue,.bold)
             text("\(trial.hits) попаданий из 100",mid-65,32,ink,.bold)
             text(trial.passed ? "Цель 99% достигнута в этом сеансе" : "Цель 99% пока не достигнута",
                  mid-10,18,ink,.medium)
             text("Без сигнала   \(trial.missing)    ·    Промахи с сигналом   \(100-trial.hits-trial.missing)",mid+31,16,slate)
-            text("I   Повторить      Esc   Вернуться на полотно",mid+85,15,blue,.semibold)
+            if let median = trial.medianPoints, let p90 = trial.p90Points {
+                text(String(format:"Медиана   %.0f pt     ·     P90   %.0f pt",median,p90),mid+60,16,slate)
+            }
+            text("По фиксации   \(trial.fixationHits) из 100     ·     Недостаточно кадров   \(trial.fixationMissing)",
+                 mid+97,16,ink,.medium)
+            text("I   Повторить      Esc   Вернуться на полотно",mid+147,15,blue,.semibold)
         }
     }
 
@@ -293,13 +353,13 @@ final class Canvas: NSView {
             let stats = fit.metrics
             text(reviewVision ? "VISION   /   ПОВТОРНАЯ ПРОВЕРКА" : "ПОСЛЕДНЯЯ ЗАПИСЬ   /   ПРОВЕРКА",
                  mid-165,13,blue,.bold)
-            text("Калибровка готова",mid-132,32,ink,.bold)
+            text(fit.label+"   ·   Результат проверки",mid-132,26,ink,.bold)
             pale.setFill()
             NSBezierPath(roundedRect:NSRect(x:bounds.midX-336,y:mid-73,width:672,height:66),
                          xRadius:14,yRadius:14).fill()
             text(stats.summary,mid-52,18,ink,.semibold)
             text(stats.icons,mid+11,16,ink,.semibold)
-            text("На полотне    K  Настройка    ·    Z  Выбор с уточнением    ·    I  Прямой тест",mid+165,14,blue,.semibold)
+            text("K  Настройка    ·    I  Прямой тест    ·    P  Лупа    ·    Z  Иконки",mid+165,14,blue,.semibold)
             text("«Открыть полотно» включит камеру и применит модель без повторной записи.",mid+134,14,slate)
         case .mouse: drawMouse()
         case .mouseFit:
@@ -316,7 +376,8 @@ final class Canvas: NSView {
         case .result:
             drawReport()
         case .canvas:
-            if focus != nil { drawFocus(now) }
+            if lensTrial != nil { drawLens(now) }
+            else if focus != nil { drawFocus(now) }
             else if choice != nil { drawChoice(now) }
             else if icons != nil { drawIcons(now) }
             else { drawGaze(now) }
@@ -452,7 +513,7 @@ final class Canvas: NSView {
             var lines = [
                 "\(state)    ·    120 мс    ·    B   Фильтр век",
                 "Фильтр морганий   \(detector)   ·   \(session.blinkCount) эп.",
-                "\(model.mode.rawValue)    λ \(model.lambda)     \(offset)",
+                "\(model.label)     \(offset)",
                 performance, "Движение   \(session.tracker.direction)",
                 "Последний отказ   " + (session.lastIssue.isEmpty ? "—" : session.lastIssue),
                 "C  Поправка     R  Калибровка     D  Скрыть",
@@ -463,7 +524,7 @@ final class Canvas: NSView {
                 lines.append(metrics.icons)
             }
             lines.append(session.focused ? "K   Поправка активна до конца сеанса" : "K   Настроить по неподвижным целям")
-            lines.append("Z   Выбор с увеличением из 100 иконок")
+            lines.append("P   Лупа     Z   Выбор из 100 иконок")
             lines.append("I   Тест на 100 иконках 24 × 24 pt")
             lines.append("M  Калибровка мышью     F  Папка записей")
             ink.withAlphaComponent(0.94).setFill()

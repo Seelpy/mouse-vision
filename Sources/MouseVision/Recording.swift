@@ -156,7 +156,7 @@ final class MouseRecording {
         }
     }
 
-    static func fit(folder: URL, vision: Bool) throws -> MouseFit {
+    static func fit(folder: URL, vision: Bool, neural: Bool = true, stress: Bool = false) throws -> MouseFit {
         let files = try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
             .filter { $0.pathExtension == "mvframe" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         var rows = [MouseSample](), size: Point?
@@ -173,7 +173,7 @@ final class MouseRecording {
                 rows.append(try record.replay(vision:vision))
             }
         }
-        guard !vision || images > 0, let size, let fit = MouseCalibration.fit(rows,size:size)
+        guard !vision || images > 0, let size, let fit = MouseCalibration.fit(rows,size:size,neural:neural,stress:stress)
             else { throw RecordingError.sparse }
         return fit
     }
@@ -192,8 +192,9 @@ final class MouseRecording {
         guard let i = args.firstIndex(of:"--replay"), i+1 < args.count else { throw RecordingError.invalid }
         let folder = URL(fileURLWithPath:args[i+1],isDirectory:true)
         let vision = args.contains("--vision")
-        let result = try fit(folder:folder,vision:vision)
-        print(result.metrics.summary,"·",result.mode.rawValue,"·",Int(result.lag*1000),"мс")
+        let result = try fit(folder:folder,vision:vision,neural:!args.contains("--ridge"),
+                             stress:args.contains("--lens-stress"))
+        print(result.metrics.summary,"·",result.label,"·",Int(result.lag*1000),"мс")
         print("Прогнозов",result.metrics.predicted,"из",result.metrics.count)
         print(result.metrics.icons)
         if let nearest = result.metrics.nearestCell, let top = result.metrics.topNine {

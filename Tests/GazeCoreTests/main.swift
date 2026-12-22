@@ -606,4 +606,102 @@ fixation(&lastPage,gaze:size/2,start:0)
 for _ in 1..<lastPage.pages { lastPage.nextPage() }
 fixation(&lastPage,gaze:lastPage.tiles[8],start:1)
 check(lastPage.attempts == 1 && lastPage.assisted == 0,"empty tile counts as a miss")
+// A nearly vertical eye still has a 40 px width along the facial axis.
+for angle in [-95.0,-81.0,0.0,83.0,98.0] {
+    let roll = angle * Double.pi/180
+    let along = Point(cos(roll),-sin(roll))
+    let down = Point(-along.y,along.x)
+    let c = Point(80,80)
+    let eye = try Eye(contour:[c-20*along,c-6*down,c+20*along,c+6*down],
+                      pupils:[c+3*along],roll:roll) { p in
+        dot(p-c,along) > 0 ? 190 : 35
+    }
+    check(abs(eye.opening-0.3) < 0.00001 && distance(eye.pupil!,Point(0.075,0)) < 0.00001,
+          "rotated eyelid aperture and pupil coordinates, degrees=\(angle)")
+}
+var fixationTrial = IconTrial(size:size)
+fixationTrial.paint(at:0)
+let square = fixationTrial.target!
+for i in 0...6 {
+    let time = 0.31+Double(i)*0.05
+    fixationTrial.observe((time,square),now:time)
+}
+check(fixationTrial.ready(at:0.62),"separate stationary estimate has enough unique frames")
+fixationTrial.confirm((0.65,square+Point(40,0)),now:0.66)
+check(fixationTrial.hits == 0 && fixationTrial.fixationHits == 1 &&
+      abs(fixationTrial.medianPoints!-40) < 0.001,"never substitute a fixation for a missed direct point")
+fixationTrial.paint(at:1)
+fixationTrial.confirm((1.36,fixationTrial.target!),now:1.37)
+check(fixationTrial.hits == 1 && fixationTrial.fixationMissing == 1,
+      "new target cannot reuse the previous fixation")
+var motion = Tracker()
+for i in 0..<12 {
+    let p = motion.update(i == 8 ? b : a,time:Double(i)/15,diagonal:d,moving:true,predictMotion:true)
+    if i == 8 { check(p == a,"prediction cannot drift during a rejected spike") }
+}
+check(motion.update(a,time:5,diagonal:d,moving:true,predictMotion:true) == nil,
+      "fresh warm-up after a gap clears velocity")
+// Synthetic control test. The virtual viewer lags by 3 frames at 15 Hz.
+// The lens controller receives only the noisy view coordinate, never the ID.
+func exerciseLens(delay: Int, bias: Point) -> (Int,Int) {
+    var successes = 0, visible = 0
+    for i in 0..<100 {
+        let target = Point(Double(i%10)+0.5,Double(i/10)+0.5)*size/10
+        var lens = PrecisionLens(size:size)
+        var trail = [Point]()
+        lens.update(nil,now:0)
+        var lost = false
+        for frame in 1...90 {
+            let time = Double(frame)/15
+            let expected = lens.screen(target)
+            if expected.min() < 0 || (size-expected).min() <= 0 { lost = true; break }
+            trail.append(expected)
+            let noise = Point(sin(Double(i+frame)*1.3)*36,cos(Double(i-frame)*0.7)*24)
+            let position = trail[max(0,trail.count-delay-1)]+noise+bias
+            lens.update((time,position),now:time)
+        }
+        if !lost, let estimate = lens.selection(now:6) {
+            visible += 1
+            if IconTrial.hit(estimate.1,target:target,size:size) { successes += 1 }
+        }
+    }
+    return (successes,visible)
+}
+let lensRun = exerciseLens(delay:3,bias:Point(80,-45))
+print("SIMULATION ONLY   200 ms delay, bounded noise and fixed bias   hits/visible",lensRun)
+check(lensRun.0 >= 90,"closed-loop lens converges under bounded input error")
+var lensNoSignal = PrecisionLens(size:size)
+for i in 0...120 {
+    let t = Double(i)/20
+    lensNoSignal.update((t,size/2),now:t)
+}
+check(lensNoSignal.scale == 40 && lensNoSignal.selection(now:6)?.1 == size/2,"centered gaze zooms without drift")
+lensNoSignal.update(nil,now:6.01)
+check(lensNoSignal.selection(now:6.02) == nil,"loss of signal blocks lens confirmation")
+var lensTest = LensTrial(size:size)
+lensTest.paint(nil,now:1)
+lensTest.confirm(now:1.55)
+check(lensTest.attempts == 0,"no implicit success before zoom completion")
+lensTest.resetZoom()
+lensTest.confirm(now:1.65,skip:true)
+check(lensTest.attempts == 1 && lensTest.missing == 1 && lensTest.resets == 1,
+      "explicit skip counts as a miss, reset stays on the same target")
+if CommandLine.arguments.contains("--network") {
+    // Force the large-recording path, including training on the first 60%.
+    let rows = (0..<1800).map { i -> MouseSample in
+        let r = replayed[i%replayed.count]
+        return MouseSample(time:Double(i)/15,stroke:1,cursor:r.cursor,value:r.value)
+    }
+    let differentTest = rows.enumerated().map { i,r in
+        MouseSample(time:r.time,stroke:1,cursor:i >= 1440 ? 1-r.cursor : r.cursor,value:r.value)
+    }
+    let first = MouseCalibration.fit(rows,size:size)!
+    let second = MouseCalibration.fit(differentTest,size:size)!
+    let a = Session(size:size), b = Session(size:size)
+    a.applyMouse(first)
+    b.applyMouse(second)
+    check(first.label == second.label && a.model!.raw(movingA) == b.model!.raw(movingA)
+          && second.metrics.medianError > first.metrics.medianError,
+          "changing evaluation labels does not change model selection or weights")
+}
 print("\(tests) checks passed")

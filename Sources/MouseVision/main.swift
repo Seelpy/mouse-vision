@@ -261,7 +261,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.actions([])
             window.title += view.reviewVision ? "  ·  Обработка в Vision" : "  ·  Загрузка записи"
         case .review:
-            if let fit = view.reviewFit { window.title += "  ·  " + fit.metrics.summary + "   ·   " + fit.metrics.icons }
+            if let fit = view.reviewFit { window.title += "  ·  " + fit.label + "  ·  " + fit.metrics.summary + "   ·   " + fit.metrics.icons }
             view.actions([("Открыть полотно",{ [unowned self] in self.useRecording() }),
                           (view.reviewVision ? "По признакам" : "Проверить Vision",{ [unowned self] in
                               self.reviewLatest(vision:!self.view.reviewVision)

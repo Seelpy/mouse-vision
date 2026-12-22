@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 // Targets live outside Session. Neither the estimator nor the gaze filter
 // receives the answer. Count only the fresh prediction at confirmation.
@@ -7,6 +8,17 @@ package struct IconTrial {
     private let size: Point
     package private(set) var attempts = 0, hits = 0, missing = 0
     private var shown: Double?
+    private var dwell = Dwell()
+    private var errors = [Double]()
+    package private(set) var fixationHits = 0, fixationMissing = 0
+    package var medianPoints: Double? { errors.isEmpty ? nil : median(errors) }
+    package var p90Points: Double? { errors.isEmpty ? nil : quantile(errors,0.9) }
+    package func ready(at now: Double) -> Bool { dwell.point(at:now) != nil }
+    package mutating func observe(_ prediction: (Double,Point)?, now: Double) {
+        guard let start = shown else { return }
+        if dwell.shown == nil { dwell.paint(nil,now:start) }
+        dwell.paint(prediction,now:now)
+    }
 
     package init(size: Point) {
         self.size = size
@@ -32,8 +44,16 @@ package struct IconTrial {
     package mutating func confirm(_ prediction: (Double,Point)?, now: Double) {
         guard let target, let start = shown, now-start >= 0.30 else { return }
         if let (stamp,p) = prediction, stamp >= start, stamp <= now, now-stamp <= Config.maxAge {
+            errors.append(distance(p,target))
             if Self.hit(p,target:target,size:size) { hits += 1 }
         } else { missing += 1 }
+        // Compare both estimators on exactly the same confirmations. No
+        // choosing whichever output happened to be closer to the target.
+        observe(prediction,now:now)
+        if let fixation = dwell.point(at:now) {
+            if Self.hit(fixation,target:target,size:size) { fixationHits += 1 }
+        } else { fixationMissing += 1 }
+        dwell = Dwell()
         attempts += 1
         shown = nil
     }

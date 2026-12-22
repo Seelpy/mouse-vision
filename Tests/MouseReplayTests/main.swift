@@ -124,7 +124,20 @@ if let canvas {
     }
     precondition(canvas.choice!.attempts == 1 && canvas.choice!.assisted == 1)
     precondition(canvas.testKey(53,now:30) && !session.testingIcons)
+    precondition(canvas.testKey(35,now:31) && canvas.lensTrial != nil)
+    canvas.lensTrial?.paint(nil,now:31)
+    for i in 1...240 {
+        let t = 31+Double(i)/30
+        let trial = canvas.lensTrial!
+        let point = trial.lens.screen(trial.target!)
+        session.receive(.success(eyes((point+Point(36,16))/size)),time:t,now:t)
+        canvas.lensTrial?.paint(session.prediction,now:t)
+    }
+    precondition(canvas.testKey(36,now:39.01))
+    precondition(canvas.lensTrial?.hits == 1 && canvas.lensTrial?.attempts == 1)
+    precondition(canvas.testKey(53,now:40) && !session.testingIcons)
     precondition(recording.saved == 480)
+    print("PASS  P → synthetic gaze → zoom → manual confirmation → Esc")
     print("PASS  K → 25 stationary targets → Z → two confirmations → Esc, recorder inactive")
 }
 let baseline = MouseRecording.baseline(recording.folder,vision:false)

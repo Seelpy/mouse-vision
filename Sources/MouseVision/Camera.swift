@@ -123,8 +123,9 @@ private func extractLandmarks(_ buffer: CVPixelBuffer, size: Point, patch: FaceP
         let bottom = (1-dx)*gray(index+stride) + dx*gray(index+stride+4)
         return (1-dy)*top + dy*bottom
     }
-    let left = try Eye(contour: points(marks.leftEye), pupils: points(marks.leftPupil), luminance: luminance)
-    let right = try Eye(contour: points(marks.rightEye), pupils: points(marks.rightPupil), luminance: luminance)
+    let roll = face.roll?.doubleValue ?? info.roll ?? 0
+    let left = try Eye(contour: points(marks.leftEye), pupils: points(marks.leftPupil), roll:roll, luminance: luminance)
+    let right = try Eye(contour: points(marks.rightEye), pupils: points(marks.rightPupil), roll:roll, luminance: luminance)
     return Observation(left, right, yaw: face.yaw?.doubleValue, pitch: face.pitch?.doubleValue,
                        roll: face.roll?.doubleValue)
 }

@@ -3,7 +3,7 @@ import simd
 
 // A display refresh can repeat the last camera frame. Only unique camera
 // timestamps after presentation and settling contribute to a fixation.
-private struct Dwell {
+struct Dwell {
     var shown: Double?
     var frames = [(Double, Point)]()
 

@@ -320,7 +320,8 @@ package final class Session {
     }
 
     private func filter(_ raw: Point, time: Double) {
-        if let p = tracker.update(raw,time:time,diagonal:length(size),moving:model?.moving == true) {
+        if let p = tracker.update(raw,time:time,diagonal:length(size),moving:model?.moving == true,
+                                  predictMotion:model?.predictMotion == true) {
             unadjusted = (time,p)
             prediction = (time,phase == .canvas ? (focusMap?.map(p) ?? p) : p)
         } else { prediction = nil }

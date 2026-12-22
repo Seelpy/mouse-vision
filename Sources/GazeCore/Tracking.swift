@@ -3,6 +3,7 @@ import simd
 
 package struct Tracker {
     private var window: [Point] = [], history: [(Double, Point)] = []
+    private var velocity = Point.zero
     private var last = -Double.infinity
     package private(set) var direction = "нет данных"
     package init() {}
@@ -11,10 +12,11 @@ package struct Tracker {
     // missing frame can amplify the first displacement after a short gap.
     mutating func resume(at time: Double) {
         guard last.isFinite, last < time else { return }
+        velocity = .zero
         last = max(last,time-1.0/30)
     }
 
-    package mutating func update(_ point: Point, time: Double, diagonal d: Double, moving: Bool = false) -> Point? {
+    package mutating func update(_ point: Point, time: Double, diagonal d: Double, moving: Bool = false, predictMotion: Bool = false) -> Point? {
         guard time.isFinite, time > last else { return nil }
         guard point.x.isFinite && point.y.isFinite else { self = Tracker(); return nil }
         let dt = time - last
@@ -35,7 +37,23 @@ package struct Tracker {
             p = unconfirmed ? q : point
         }
         var result = p
-        if let (_, q) = history.last {
+        if predictMotion, moving, let (_, q) = history.last {
+            // Causal one-step prediction for smooth pursuit. Bound extrapolation
+            // and stop at a rejected spike instead of carrying the old speed.
+            let step = velocity*dt
+            let estimate = q+step/max(1,length(step)/(0.075*d))
+            let offset = p-estimate
+            let speed = min(1,length(offset)/(0.09*d))
+            let alpha = 1-exp(-2*Double.pi*dt*(1+4*speed*speed))
+            if distance(p,q) <= d*0.005 {
+                result = q
+                velocity = .zero
+            } else {
+                result = estimate+alpha*offset
+                let mix = 1-pow(0.6,dt*15)
+                velocity = velocity*(1-mix) + (result-q)*(mix/dt)
+            }
+        } else if let (_, q) = history.last {
             let offset = p-q
             let separation = length(offset)/d
             // Keep a small still region around the last published location.
